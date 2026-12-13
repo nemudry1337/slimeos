@@ -10,7 +10,7 @@
 -- Address of the folder that holds "manifest" and the release files (must end in "/").
 -- build.py replaces this line from release.txt. A one-line text file named
 -- "System Folder/Update Server" on the System Disk overrides it.
-local UPDATE_URL = "https://raw.githubusercontent.com/YOUR_USER/YOUR_REPO/main/update/"
+local UPDATE_URL = "https://raw.githubusercontent.com/nemudry1337/slimeos/main/update/"
 
 local WORK = ".slimeos/update"            -- on the computer, not on the floppy
 local NEW, PREV, JOURNAL = WORK .. "/new", WORK .. "/previous", WORK .. "/journal"
