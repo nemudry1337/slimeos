@@ -1,0 +1,68 @@
+--builtin:imagewriter
+-- Imagewriter: SlimeOS printer driver. Edit this file to change printouts.
+local driver = {}
+
+-- Returns true, or false and a message.
+function driver.text(printer, title, content)
+  if not printer.newPage() then return false, "The printer is out of paper or ink." end
+  printer.setPageTitle(title)
+  local width, height = printer.getPageSize()
+  local y, pages = 1, 1
+  for line in (content .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+    local chunks = {}
+    if line == "" then chunks[1] = "" end
+    for i = 1, #line, width do chunks[#chunks + 1] = line:sub(i, i + width - 1) end
+    for _, chunk in ipairs(chunks) do
+      if y > height then
+        printer.endPage()
+        if not printer.newPage() then
+          return false, "Out of paper or ink after " .. pages .. " page(s)."
+        end
+        pages = pages + 1
+        printer.setPageTitle(title .. " (" .. pages .. ")")
+        y = 1
+      end
+      printer.setCursorPos(1, y)
+      printer.write(chunk)
+      y = y + 1
+    end
+  end
+  printer.endPage()
+  return true
+end
+
+function driver.image(printer, title, pixels, imageW, imageH)
+  if not printer.newPage() then return false, "Printer needs paper and ink" end
+  local width, height = printer.getPageSize()
+  local across, down = math.ceil(imageW / width), math.ceil(imageH / height)
+  local total, printed = across * down, 0
+  local solid = string.char(127)
+  for tileY = 0, down - 1 do
+    for tileX = 0, across - 1 do
+      if printed > 0 and not printer.newPage() then
+        return false, "Printer stopped after " .. printed .. " page(s)"
+      end
+      printed = printed + 1
+      local pageTitle = title
+      if total > 1 then pageTitle = title .. " (" .. printed .. "/" .. total .. ")" end
+      printer.setPageTitle(pageTitle)
+      for y = 1, height do
+        local imageY = tileY * height + y
+        if imageY <= imageH then
+          local row = {}
+          for x = 1, width do
+            local imageX = tileX * width + x
+            local on = imageX <= imageW and pixels[imageY] and pixels[imageY][imageX]
+            row[x] = on and solid or " "
+          end
+          printer.setCursorPos(1, y)
+          printer.write(table.concat(row))
+        end
+      end
+      if not printer.endPage() then return false, "Could not finish print page " .. printed end
+    end
+  end
+  return true, "Printed " .. total .. " page(s)"
+end
+
+return driver

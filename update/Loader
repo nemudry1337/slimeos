@@ -1,0 +1,319 @@
+-- SlimeOS System Disk loader. System files are compressed and loaded into Lua memory.
+local byte, char, floor = string.byte, string.char, math.floor
+local concat = table.concat
+local compile = loadstring or load
+
+----------------------------------------------------------------------------
+-- base64
+----------------------------------------------------------------------------
+local B64 = {}
+do
+  local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  for i = 1, 64 do B64[byte(alphabet, i)] = i - 1 end
+end
+
+local function base64Decode(text)
+  text = text:gsub("[^%w%+/]", "") -- drop line breaks and '=' padding
+  local out, n = {}, 0
+  for i = 1, #text, 4 do
+    local a, b, c, d = byte(text, i, i + 3)
+    local v = B64[a] * 262144 + B64[b] * 4096 + (c and B64[c] * 64 or 0) + (d and B64[d] or 0)
+    n = n + 1
+    if d then
+      out[n] = char(floor(v / 65536), floor(v / 256) % 256, v % 256)
+    elseif c then
+      out[n] = char(floor(v / 65536), floor(v / 256) % 256)
+    else
+      out[n] = char(floor(v / 65536))
+    end
+  end
+  return concat(out)
+end
+
+----------------------------------------------------------------------------
+-- inflate (RFC 1951, same algorithm as zlib's reference "puff.c")
+----------------------------------------------------------------------------
+local POW = {}
+for i = 0, 32 do POW[i] = 2 ^ i end
+
+local LEN_BASE   = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}
+local LEN_EXTRA  = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0}
+local DIST_BASE  = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}
+local DIST_EXTRA = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13}
+local CL_ORDER   = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}
+
+local CHARS = {}
+for i = 0, 255 do CHARS[i] = char(i) end
+
+-- Canonical Huffman table from code lengths lengths[0..n-1].
+local function buildHuffman(lengths, n)
+  local count, symbol, offs = {}, {}, {}
+  for len = 0, 15 do count[len] = 0 end
+  for sym = 0, n - 1 do count[lengths[sym]] = count[lengths[sym]] + 1 end
+  offs[1] = 0
+  for len = 1, 14 do offs[len + 1] = offs[len] + count[len] end
+  for sym = 0, n - 1 do
+    local len = lengths[sym]
+    if len ~= 0 then
+      symbol[offs[len]] = sym
+      offs[len] = offs[len] + 1
+    end
+  end
+  return {count = count, symbol = symbol}
+end
+
+local FIXED_LIT, FIXED_DIST
+local function fixedTables()
+  if not FIXED_LIT then
+    local l = {}
+    for i = 0, 143 do l[i] = 8 end
+    for i = 144, 255 do l[i] = 9 end
+    for i = 256, 279 do l[i] = 7 end
+    for i = 280, 287 do l[i] = 8 end
+    FIXED_LIT = buildHuffman(l, 288)
+    local d = {}
+    for i = 0, 29 do d[i] = 5 end
+    FIXED_DIST = buildHuffman(d, 30)
+  end
+  return FIXED_LIT, FIXED_DIST
+end
+
+local function inflate(data)
+  local pos, bitbuf, bitcnt = 1, 0, 0
+  local out, n = {}, 0 -- out[i] is the i-th output byte as a 1-char string
+
+  local function bits(need)
+    local val = bitbuf
+    while bitcnt < need do
+      local b = byte(data, pos)
+      if not b then error("unexpected end of compressed data", 0) end
+      pos = pos + 1
+      val = val + b * POW[bitcnt]
+      bitcnt = bitcnt + 8
+    end
+    bitbuf = floor(val / POW[need])
+    bitcnt = bitcnt - need
+    return val % POW[need]
+  end
+
+  local function decode(h)
+    local count, symbol = h.count, h.symbol
+    local code, first, index = 0, 0, 0
+    for len = 1, 15 do
+      code = code + bits(1)
+      local c = count[len]
+      if code - c < first then return symbol[index + (code - first)] end
+      index = index + c
+      first = (first + c) * 2
+      code = code * 2
+    end
+    error("invalid Huffman code", 0)
+  end
+
+  local function codes(lit, dist)
+    while true do
+      local sym = decode(lit)
+      if sym < 256 then
+        n = n + 1
+        out[n] = CHARS[sym]
+      elseif sym == 256 then
+        return
+      else
+        sym = sym - 256
+        if not LEN_BASE[sym] then error("invalid length symbol", 0) end
+        local len = LEN_BASE[sym] + bits(LEN_EXTRA[sym])
+        local ds = decode(dist) + 1
+        if not DIST_BASE[ds] then error("invalid distance symbol", 0) end
+        local back = DIST_BASE[ds] + bits(DIST_EXTRA[ds])
+        if back > n then error("distance too far back", 0) end
+        for _ = 1, len do
+          n = n + 1
+          out[n] = out[n - back]
+        end
+      end
+    end
+  end
+
+  local function dynamicTables()
+    local nlen, ndist, ncode = bits(5) + 257, bits(5) + 1, bits(4) + 4
+    local lengths = {}
+    for i = 0, 18 do lengths[i] = 0 end
+    for i = 1, ncode do lengths[CL_ORDER[i]] = bits(3) end
+    local clCode = buildHuffman(lengths, 19)
+    lengths = {}
+    local idx = 0
+    while idx < nlen + ndist do
+      local sym = decode(clCode)
+      if sym < 16 then
+        lengths[idx] = sym
+        idx = idx + 1
+      else
+        local prev, rep = 0, 0
+        if sym == 16 then
+          prev = lengths[idx - 1]
+          rep = 3 + bits(2)
+        elseif sym == 17 then
+          rep = 3 + bits(3)
+        else
+          rep = 11 + bits(7)
+        end
+        for _ = 1, rep do
+          lengths[idx] = prev
+          idx = idx + 1
+        end
+      end
+    end
+    local ll, dl = {}, {}
+    for i = 0, nlen - 1 do ll[i] = lengths[i] end
+    for i = 0, ndist - 1 do dl[i] = lengths[nlen + i] end
+    return buildHuffman(ll, nlen), buildHuffman(dl, ndist)
+  end
+
+  local last
+  repeat
+    last = bits(1)
+    local kind = bits(2)
+    if kind == 0 then -- stored block
+      bitbuf, bitcnt = 0, 0
+      local len = byte(data, pos) + byte(data, pos + 1) * 256
+      pos = pos + 4
+      for i = 0, len - 1 do
+        n = n + 1
+        out[n] = CHARS[byte(data, pos + i)]
+      end
+      pos = pos + len
+    elseif kind == 1 then
+      codes(fixedTables())
+    elseif kind == 2 then
+      codes(dynamicTables())
+    else
+      error("invalid block type", 0)
+    end
+  until last == 1
+  return concat(out)
+end
+
+
+local function adler32(s)
+  local a, b = 1, 0
+  for i = 1, #s do
+    a = (a + byte(s, i)) % 65521
+    b = (b + a) % 65521
+  end
+  return b * 65536 + a
+end
+
+-- SlimeOS is loaded from a System Disk. Its code remains in memory after boot.
+local rootEnv = _ENV or getfenv()
+
+local function compileSource(source, name, env)
+  local fn, err
+  if type(loadstring) == "function" and type(setfenv) == "function" then
+    fn, err = loadstring(source, "@" .. name)
+    if fn then setfenv(fn, env or rootEnv) end
+  else
+    fn, err = load(source, "@" .. name, "t", env or rootEnv)
+  end
+  return fn, err
+end
+
+local function breathe()
+  os.queueEvent("slimeos_boot")
+  os.pullEvent("slimeos_boot")
+end
+
+local runningProgram = shell.getRunningProgram() or "SlimeOS.lua"
+local packPath = fs.combine(fs.getDir(runningProgram), "System Folder/System")
+local nativeLoadfile = loadfile
+local packChunk, packErr = nativeLoadfile(packPath, "t", _ENV or getfenv())
+if not packChunk then
+  error("Cannot load SlimeOS System pack: " .. tostring(packErr), 0)
+end
+local packOK, packedFiles = pcall(packChunk)
+packChunk = nil
+if type(collectgarbage) == "function" then collectgarbage("collect") end
+if not packOK or type(packedFiles) ~= "table" then
+  error("SlimeOS System pack is damaged: " .. tostring(packedFiles), 0)
+end
+
+local finderPath = fs.combine(fs.getDir(runningProgram), "System Folder/Finder")
+local finderChunk, finderErr = nativeLoadfile(finderPath, "t", _ENV or getfenv())
+if not finderChunk then
+  error("Cannot load SlimeOS Finder: " .. tostring(finderErr), 0)
+end
+local finderOK, finderFiles = pcall(finderChunk)
+finderChunk = nil
+if not finderOK or type(finderFiles) ~= "table" then
+  error("SlimeOS Finder is damaged: " .. tostring(finderFiles), 0)
+end
+for _, entry in ipairs(finderFiles) do packedFiles[#packedFiles + 1] = entry end
+finderFiles = nil
+
+local byPath, remainingLibs = {}, 0
+for _, entry in ipairs(packedFiles) do
+  if type(entry) ~= "table" or type(entry[1]) ~= "string" or
+     type(entry[2]) ~= "number" or type(entry[3]) ~= "number" or
+     type(entry[4]) ~= "string" or byPath[entry[1]] then
+    error("Invalid entry in SlimeOS System pack", 0)
+  end
+  byPath[entry[1]] = entry
+  if entry[1]:match("^%.slimeos/lib/") then
+    remainingLibs = remainingLibs + 1
+  end
+end
+if remainingLibs == 0 then
+  error("SlimeOS System pack has no libraries", 0)
+end
+
+local function unpackEntry(entry)
+  if not entry or type(entry[4]) ~= "string" then
+    return nil, "Missing packed system component"
+  end
+  local source = inflate(base64Decode(entry[4]))
+  if #source ~= entry[2] or adler32(source) ~= entry[3] then
+    entry[4] = nil
+    return nil, "Checksum mismatch: " .. entry[1]
+  end
+  entry[4] = nil
+  return source
+end
+
+local originalEnvLoadfile = rootEnv.loadfile or nativeLoadfile
+local packedLoadfile
+packedLoadfile = function(path, mode, env)
+  local p = tostring(path):gsub("^/+", "")
+  local at = p:find("%.slimeos/lib/")
+  local key = at and p:sub(at) or nil
+  local entry = key and byPath[key]
+  if entry and entry[4] then
+    local source, unpackErr = unpackEntry(entry)
+    if not source then return nil, unpackErr end
+    local fn, err = compileSource(source, path, env or rootEnv)
+    source = nil
+    if not fn then return nil, err end
+    byPath[key] = nil
+    remainingLibs = remainingLibs - 1
+    breathe()
+    if remainingLibs <= 0 then
+      rootEnv.loadfile = originalEnvLoadfile
+      packedFiles = nil
+      byPath = nil
+      packedLoadfile = nil
+      if type(collectgarbage) == "function" then collectgarbage("collect") end
+    end
+    return fn
+  end
+  return nativeLoadfile(path, mode, env)
+end
+
+local mainEntry = byPath["SlimeOS.lua"]
+local mainSource, mainUnpackErr = unpackEntry(mainEntry)
+if not mainSource then error(mainUnpackErr, 0) end
+local mainFunction, mainCompileErr = compileSource(mainSource, runningProgram, rootEnv)
+mainSource = nil
+byPath["SlimeOS.lua"] = nil
+if not mainFunction then error(mainCompileErr, 0) end
+rootEnv.loadfile = packedLoadfile
+local ok, result = xpcall(mainFunction, debug.traceback)
+rootEnv.loadfile = originalEnvLoadfile
+if not ok then error(result, 0) end

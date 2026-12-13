@@ -1,0 +1,294 @@
+-- SlimeOS System Update
+-- Started from the @ menu ("System Update..."). It checks a server over HTTP,
+-- downloads a newer SlimeOS release to the computer's own drive, verifies it,
+-- and only then replaces the files on the System Disk. Previous files are kept in
+-- /.slimeos/update/previous and are put back automatically if anything fails.
+--
+-- The server only supplies file CONTENT and checksums. Which files are written,
+-- and where, is fixed in FILES below (nothing else on the computer is touched).
+
+-- Address of the folder that holds "manifest" and the release files (must end in "/").
+-- build.py replaces this line from release.txt. A one-line text file named
+-- "System Folder/Update Server" on the System Disk overrides it.
+local UPDATE_URL = "https://raw.githubusercontent.com/YOUR_USER/YOUR_REPO/main/update/"
+
+local WORK = ".slimeos/update"            -- on the computer, not on the floppy
+local NEW, PREV, JOURNAL = WORK .. "/new", WORK .. "/previous", WORK .. "/journal"
+
+-- { name on the server, path on the System Disk }, in the order they are replaced.
+-- The loader goes last so a half-finished update never leaves a new loader with old files.
+local FILES = {
+  { "Finder",      "System Folder/Finder" },
+  { "Imagewriter", "System Folder/Imagewriter" },
+  { "Updater",     "System Folder/System Update" },
+  { "System",      "System Folder/System" },
+  { "Loader",      "SlimeOS.lua" },
+}
+
+local arg1 = ...
+local mount = fs.combine("", type(arg1) == "string" and arg1 or fs.getDir(fs.getDir(shell.getRunningProgram())))
+
+-- helpers ------------------------------------------------------------------
+local function adler32(s)
+  local a, b = 1, 0
+  for i = 1, #s do
+    a = (a + s:byte(i)) % 65521
+    b = (b + a) % 65521
+  end
+  return b * 65536 + a
+end
+
+local function readFile(path)
+  if not fs.exists(path) or fs.isDir(path) then return nil end
+  local h = fs.open(path, "rb")
+  if not h then return nil end
+  local data = h.readAll()
+  h.close()
+  return data
+end
+
+local function writeFile(path, data)
+  local parent = fs.getDir(path)
+  if parent ~= "" and not fs.exists(parent) then fs.makeDir(parent) end
+  local h, err = fs.open(path, "wb")
+  if not h then error("Cannot write " .. path .. ": " .. tostring(err), 0) end
+  h.write(data)
+  h.close()
+end
+
+local function fileOK(path, size, sum)
+  local d = readFile(path)
+  return d ~= nil and #d == size and adler32(d) == sum
+end
+
+local function say(text) print(text) end
+
+local function freeSpace(path)
+  local f = fs.getFreeSpace(path)
+  return type(f) == "number" and f or math.huge
+end
+
+local function ask(question)
+  write(question .. " (y/n) ")
+  while true do
+    local _, c = os.pullEvent("char")
+    c = c:lower()
+    if c == "y" or c == "n" then print(c) return c == "y" end
+  end
+end
+
+local function pause()
+  print("")
+  print("Press any key...")
+  os.pullEvent("key")
+end
+
+-- version of the installed System: first line of "System Folder/System"
+local function installedVersion()
+  local h = fs.open(fs.combine(mount, "System Folder/System"), "r")
+  if not h then return 0, "unknown" end
+  local line = h.readLine() or ""
+  h.close()
+  local ver, build = line:match("^%-%- SlimeOS System (.-) build (%d+)$")
+  if build then return tonumber(build), ver end
+  return 0, "earlier version"
+end
+
+-- restore ------------------------------------------------------------------
+-- The journal lists every file and whether it existed before the update ("1"/"0").
+local function restorePrevious()
+  local text = readFile(JOURNAL)
+  if not text then return true end
+  local failed = {}
+  for _, f in ipairs(FILES) do
+    local had = text:match("\n" .. f[1] .. " (%d)") or text:match("^" .. f[1] .. " (%d)")
+    local target = fs.combine(mount, f[2])
+    local ok, err = pcall(function()
+      if had == "1" then
+        local backup = PREV .. "/" .. f[1]  -- only complete copies carry this name
+        if fs.exists(backup) then
+          if fs.exists(target) then fs.delete(target) end
+          fs.copy(backup, target)
+          if fs.getSize(target) ~= fs.getSize(backup) then error("copy is incomplete", 0) end
+        elseif not fs.exists(target) then
+          error("file and its backup copy are missing", 0)
+        end -- no backup yet means the file was never touched
+      elseif had == "0" and fs.exists(target) then
+        fs.delete(target)
+      end
+    end)
+    if not ok then failed[#failed + 1] = f[2] .. " (" .. tostring(err) .. ")" end
+  end
+  if #failed == 0 then fs.delete(JOURNAL) end
+  return #failed == 0, failed
+end
+
+-- network ------------------------------------------------------------------
+local function fetch(base, name)
+  local h, err = http.get(base .. name .. "?t=" .. os.epoch("utc"), nil, true)
+  if not h then error("Cannot download " .. name .. ": " .. tostring(err), 0) end
+  local code = h.getResponseCode and h.getResponseCode() or 200
+  local data = h.readAll()
+  h.close()
+  if code ~= 200 or not data then error("Cannot download " .. name .. " (HTTP " .. tostring(code) .. ")", 0) end
+  return data
+end
+
+local function parseManifest(text)
+  local m = { files = {} }
+  for line in text:gmatch("[^\r\n]+") do
+    local key, rest = line:match("^(%S+)%s*(.*)$")
+    if key == "slimeos-update" then m.format = tonumber(rest)
+    elseif key == "build" then m.build = tonumber(rest)
+    elseif key == "version" then m.version = rest
+    elseif key == "file" then
+      local name, size, sum = rest:match("^(%S+) (%d+) (%d+)$")
+      if name then m.files[name] = { size = tonumber(size), sum = tonumber(sum) } end
+    end
+  end
+  if m.format ~= 1 or not m.build or not m.version or m.version == "" then
+    error("The update server sent an unreadable manifest.", 0)
+  end
+  for _, f in ipairs(FILES) do
+    local info = m.files[f[1]]
+    if not info or info.size < 1 or info.size > 200000 then
+      error("The update manifest is incomplete (" .. f[1] .. ").", 0)
+    end
+  end
+  return m
+end
+
+-- main ---------------------------------------------------------------------
+local function main()
+  say("SlimeOS System Update")
+  say("---------------------")
+
+  if fs.exists(JOURNAL) then
+    say("A previous update did not finish.")
+    if ask("Put the previous System files back?") then
+      local ok, failed = restorePrevious()
+      if ok then say("Previous files restored.") else
+        say("Could not restore:")
+        for _, f in ipairs(failed) do say(" " .. f) end
+        say("Copies are in /" .. PREV)
+      end
+      pause()
+    end
+    return
+  end
+
+  local build, version = installedVersion()
+  say("Installed: " .. version .. (build > 0 and (" (build " .. build .. ")") or ""))
+
+  local base = UPDATE_URL
+  local custom = readFile(fs.combine(mount, "System Folder/Update Server"))
+  if custom and custom:match("^https?://") then base = custom:match("^(%S+)") end
+  if not base:match("/$") then base = base .. "/" end
+  if base:find("YOUR_USER", 1, true) then
+    say("The update server address is not set.")
+    say("Edit \"System Folder/Update Server\" on the System Disk.")
+    return pause()
+  end
+  if not http then
+    say("HTTP is turned off on this server or computer.")
+    return pause()
+  end
+  say("Server: " .. base)
+  local okURL, reason = http.checkURL(base .. "manifest")
+  if not okURL then
+    say("This address is not allowed: " .. tostring(reason))
+    return pause()
+  end
+
+  say("Checking for updates...")
+  local m = parseManifest(fetch(base, "manifest"))
+  if m.build <= build then
+    say("Your System software is up to date.")
+    return pause()
+  end
+
+  local total, plan, peak, grow = 0, {}, 0, 0
+  for _, f in ipairs(FILES) do
+    local info = m.files[f[1]]
+    local target = fs.combine(mount, f[2])
+    local old = fs.exists(target) and not fs.isDir(target) and fs.getSize(target) or 0
+    total = total + info.size
+    grow = grow + info.size - old
+    if grow > peak then peak = grow end
+    plan[#plan + 1] = { name = f[1], target = target, info = info, had = fs.exists(target) }
+  end
+  say("")
+  say("New: " .. m.version .. " (build " .. m.build .. "), " .. math.ceil(total / 1024) .. " KB")
+  if not ask("Download and install it?") then return end
+
+  if freeSpace("") < total * 2 + 8192 then error("Not enough free space on the computer's drive.", 0) end
+  if freeSpace(mount) < peak + 1024 then error("Not enough free space on the System Disk.", 0) end
+
+  -- 1. download and verify (the System Disk is not touched yet)
+  fs.delete(NEW)
+  fs.makeDir(NEW)
+  for i, p in ipairs(plan) do
+    write("Downloading " .. p.name .. " (" .. i .. "/" .. #plan .. ")... ")
+    local data = fetch(base, p.name)
+    if #data ~= p.info.size or adler32(data) ~= p.info.sum then
+      error(p.name .. " arrived damaged or the server is still updating. Try again later.", 0)
+    end
+    writeFile(NEW .. "/" .. p.name, data)
+    if not fileOK(NEW .. "/" .. p.name, p.info.size, p.info.sum) then
+      error("Cannot save " .. p.name .. " on the computer's drive.", 0)
+    end
+    print("ok")
+  end
+
+  -- 2. keep the current files, then replace them (nothing below waits for events)
+  say("Installing...")
+  fs.delete(PREV)
+  fs.makeDir(PREV)
+  local lines = {}
+  for _, p in ipairs(plan) do lines[#lines + 1] = p.name .. " " .. (p.had and "1" or "0") end
+  writeFile(JOURNAL, table.concat(lines, "\n") .. "\n")
+
+  local ok, err = pcall(function()
+    for _, p in ipairs(plan) do
+      if p.had then
+        local tmp = PREV .. "/" .. p.name .. ".tmp"
+        fs.copy(p.target, tmp)
+        if fs.getSize(tmp) ~= fs.getSize(p.target) then error("Cannot back up " .. p.name, 0) end
+        fs.move(tmp, PREV .. "/" .. p.name)
+      end
+    end
+    for _, p in ipairs(plan) do
+      if fs.exists(p.target) then fs.delete(p.target) end
+      fs.copy(NEW .. "/" .. p.name, p.target)
+      if not fileOK(p.target, p.info.size, p.info.sum) then error("Verification failed: " .. p.name, 0) end
+    end
+  end)
+
+  if not ok then
+    say("Update failed: " .. tostring(err))
+    local restored, failed = restorePrevious()
+    if restored then
+      say("The previous System software was put back.")
+    else
+      say("Could not put back everything:")
+      for _, f in ipairs(failed) do say(" " .. f) end
+      say("Copies of the old files are in /" .. PREV)
+    end
+    return pause()
+  end
+
+  fs.delete(JOURNAL)
+  fs.delete(NEW)
+  say("")
+  say("System updated to " .. m.version .. " (build " .. m.build .. ").")
+  say("The computer will restart now.")
+  pause()
+  os.reboot()
+end
+
+local ok, err = pcall(main)
+if not ok then
+  print("")
+  print(tostring(err))
+  pause()
+end
