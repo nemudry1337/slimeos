@@ -1,9 +1,9 @@
 slimeos-update 1
-build 34
+build 35
 version pre-realese 2.0
 date 2026-12-29
 file Finder 7517 60150787
-file Imagewriter 1259 4126384102
+file Imagewriter 1445 802482452
 file Updater 10558 2157366742
-file System 71402 1584937919
+file System 71431 3923914973
 file Loader 16246 618830226
