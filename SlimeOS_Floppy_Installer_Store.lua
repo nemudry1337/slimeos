@@ -49,27 +49,7 @@ do
     return lv
   end
 
-  function do
-  if fs.exists("/.slimeos/update/previous") and not fs.exists("/.slimeos/update/journal") then
-    pcall(fs.delete, "/.slimeos/update/previous")
-  end
-  local bp = "/SlimeOS_Boot.lua"
-  if fs.exists(bp) and not fs.isDir(bp) then
-    local f = fs.open(bp, "r")
-    if f then
-      local cur = f.readAll() or ""
-      f.close()
-      if cur:find("Welcome to SlimeOS", 1, true) or cur:find("{6,10,13}", 1, true) then
-        local w = fs.open(bp, "w")
-        if w then
-          w.write("local function a(b,c,d)term.setBackgroundColor(colors.lightGray)term.setTextColor(colors.black)if term.setCursorBlink then term.setCursorBlink(false)end;term.clear()local w,h=term.getSize()local bw=math.min(w-4,42)local bx=math.max(2,math.floor((w-bw)/2)+1)local by=math.max(2,math.floor((h-7)/2)+1)for r=0,6 do term.setCursorPos(bx+1,by+r+1)term.setBackgroundColor(colors.gray)term.write(string.rep(\" \",bw))term.setCursorPos(bx,by+r)term.setBackgroundColor(r==0 and colors.blue or colors.white)term.write(string.rep(\" \",bw))end;term.setCursorPos(bx+2,by)term.setBackgroundColor(colors.blue)term.setTextColor(colors.white)term.write(\"SlimeOS\")term.setBackgroundColor(colors.white)term.setTextColor(colors.black)term.setCursorPos(bx+2,by+2)term.write((b or\"\"):sub(1,bw-4))if c then term.setCursorPos(bx+2,by+3)term.write(c:sub(1,bw-4))end;if d then term.setCursorPos(bx+2,by+5)term.setTextColor(colors.gray)term.write(d:sub(1,bw-4))end end;local function N(O)local w,h=term.getSize()term.setBackgroundColor(colors.lightGray)if term.setCursorBlink then term.setCursorBlink(false)end;term.clear()local cx,cy=math.max(1,math.floor((w-6)/2)+1),math.max(1,math.floor((h-4)/2)+1)for r=0,3 do term.setCursorPos(cx,cy+r)term.setBackgroundColor(r==0 and colors.blue or colors.lightBlue)term.setTextColor(colors.white)term.write(r==0 and\" [==] \"or\"      \")end;term.setCursorPos(cx+2,cy+2)term.setBackgroundColor(colors.lightBlue)term.setTextColor(O and colors.white or colors.blue)term.write(O and\" ?\"or\"  \")end;local function W()local X=nil;for _,U in ipairs(peripheral.getNames())do local Y,Z=pcall(peripheral.getType,U)if Y and Z==\"drive\"then local _,a0=pcall(disk.hasData,U)if _ and a0 then local a1,a2=pcall(disk.getMountPath,U)if a1 and type(a2)==\"string\"and a2~=\"\"then local a3=fs.combine(a2,\"SlimeOS.lua\")if fs.exists(a3)and not fs.isDir(a3)then local a4=fs.combine(a2,\"System Folder/System\")if fs.exists(a4)and not fs.isDir(a4)then return a3 end;local a5=fs.combine(a2,\".slimeos/System.pack.lua\")if not X and fs.exists(a5)and not fs.isDir(a5)then X=a3 end end end end end end;return X end;local function a6(a7)local a8=true;local a9=a7 and os.startTimer(0.65)or nil;while true do local aa={os.pullEventRaw()}if aa[1]==\"terminate\"then return false end;if a7 and aa[1]==\"timer\"and aa[2]==a9 then a8=not a8;N(a8)a9=os.startTimer(0.65)elseif aa[1]==\"disk\"or aa[1]==\"disk_eject\"or aa[1]==\"peripheral\"or aa[1]==\"peripheral_detach\"or aa[1]==\"key\"then return true end end end;while true do local ab=W()if ab then local ac,ad=pcall(shell.run,\"/\"..fs.combine(\"\",ab))a(\"SlimeOS has stopped.\",ac and\"Press a key to restart it.\"or tostring(ad):sub(1,38),\"Ctrl+T returns to the shell.\")if not a6(false)then return end else N(true)if not a6(true)then return end end end")
-          w.close()
-        end
-      end
-    end
-  end
-end
-bootUI.chime()
+  function bootUI.chime()
     local lv = readSoundLevel()
     if lv <= 0 then return end
     local vol = math.max(0.4, math.min(1.5, (lv / 7) * 1.4))
