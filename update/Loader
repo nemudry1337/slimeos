@@ -142,7 +142,6 @@ term.setTextColor(colors.gray)
 term.write(string.rep(" ", barW - filled))
 end
 local st = tostring(status or "Starting Up..."):sub(1, cardW - 4)
-local stPad = st .. string.rep(" ", math.max(0, (cardW - 2) - #st))
 term.setCursorPos(cardX + 1, barY + 1)
 term.setBackgroundColor(colors.white)
 term.setTextColor(colors.gray)
