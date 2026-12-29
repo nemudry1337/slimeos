@@ -1,9 +1,9 @@
 slimeos-update 1
-build 59
+build 60
 version Release 2.0
 date 2026-12-29
-file Finder 7565 224520144
+file Finder 7577 1325131502
 file Imagewriter 1475 2720265229
 file Updater 10834 3586600510
-file System 75172 3708684742
+file System 75251 2431265641
 file Loader 14708 2447936919
