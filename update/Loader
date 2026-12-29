@@ -45,6 +45,9 @@ do
   end
 
   function do
+  if fs.exists("/.slimeos/update/previous") and not fs.exists("/.slimeos/update/journal") then
+    pcall(fs.delete, "/.slimeos/update/previous")
+  end
   local bp = "/SlimeOS_Boot.lua"
   if fs.exists(bp) and not fs.isDir(bp) then
     local f = fs.open(bp, "r")
@@ -206,6 +209,9 @@ end
 local function ap()os.queueEvent("slimeos_boot")os.pullEvent("slimeos_boot")end
 
 do
+  if fs.exists("/.slimeos/update/previous") and not fs.exists("/.slimeos/update/journal") then
+    pcall(fs.delete, "/.slimeos/update/previous")
+  end
   local bp = "/SlimeOS_Boot.lua"
   if fs.exists(bp) and not fs.isDir(bp) then
     local f = fs.open(bp, "r")
