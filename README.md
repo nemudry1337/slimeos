@@ -13,6 +13,7 @@ Version **Release 2.0** · 2026-12-29 · build 43
 - **Standalone Games**: `Snake.lua` (with chiptune music, SFX, turn queue, and custom icon), `Frogger.lua`, and `Tetris.lua` for separate floppy disks.
 
 ## Installation & Updates
+- To install on the internal drive without a floppy, run `SlimeOS_Installer_HDD.lua` (installs into `/SlimeOS`).
 - Quick online installer (SlimeOS 2.0 + standalone games) in CC:Tweaked:
   `wget run https://raw.githubusercontent.com/nemudry1337/slimeos/main/Install.lua`
 - The `update/` directory contains the files used by the built-in SlimeOS updater. Keep the directory structure and file bytes unchanged.

@@ -1,29 +1,6 @@
 local a,b,c=string.byte,string.char,math.floor;local d=table.concat;local e={}do local f="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"for g=1,64 do e[a(f,g)]=g-1 end end;local function h(i)i=i:gsub("[^%w%+/]","")local j,k,l={},{},0;for g=1,#i,4 do local f,m,n,o=a(i,g,g+3)local p=e[f]*262144+e[m]*4096+(n and e[n]*64 or 0)+(o and e[o]or 0)l=l+1;if o then k[l]=b(c(p/65536),c(p/256)%256,p%256)elseif n then k[l]=b(c(p/65536),c(p/256)%256)else k[l]=b(c(p/65536))end;if l==1024 then j[#j+1]=d(k,"",1,l)l=0 end end;if l>0 then j[#j+1]=d(k,"",1,l)end;return d(j)end;local q={}for g=0,32 do q[g]=2^g end;local r={3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}local s={0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0}local t={1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}local u={0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13}local v={16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}local w={}for g=0,255 do w[g]=b(g)end;local function x(y,l,z)z=z or 0;local A,B,C={},{},{}for D=0,15 do A[D]=0 end;for E=0,l-1 do local F=y[z+E]A[F]=A[F]+1 end;C[1]=0;for D=1,14 do C[D+1]=C[D]+A[D]end;for E=0,l-1 do local F=y[z+E]if F~=0 then B[C[F]]=E;C[F]=C[F]+1 end end;return{count=A,symbol=B}end;local G,H;local function I()if not G then local F={}for g=0,143 do F[g]=8 end;for g=144,255 do F[g]=9 end;for g=256,279 do F[g]=7 end;for g=280,287 do F[g]=8 end;G=x(F,288)local o={}for g=0,29 do o[g]=5 end;H=x(o,30)end;return G,H end;local function J(K)local L,M,N=1,0,0;local k,l={},0;local j,O,P={},"",0;local Q=8192;local function R()local S=d(k,"",1,l)j[#j+1]=S;O=O..S;P=P+l;l=0 end;local function T(U)local V=M;while N<U do local m=a(K,L)if not m then error("unexpected end of compressed data",0)end;L=L+1;V=V+m*q[N]N=N+8 end;M=c(V/q[U])N=N-U;return V%q[U]end;local function W(X)local A,B=X.count,X.symbol;local Y,Z,_=0,0,0;for D=1,15 do Y=Y+T(1)local n=A[D]if Y-n<Z then return B[_+Y-Z]end;_=_+n;Z=(Z+n)*2;Y=Y*2 end;error("invalid Huffman code",0)end;local function a0(a1,a2)while true do local E=W(a1)if E<256 then l=l+1;k[l]=w[E]if l==Q then R()end elseif E==256 then return else E=E-256;if not r[E]then error("invalid length symbol",0)end;local D=r[E]+T(s[E])local a3=W(a2)+1;if not t[a3]then error("invalid distance symbol",0)end;local a4=t[a3]+T(u[a3])if a4>P+l then error("distance too far back",0)end;for a5=1,D do l=l+1;local a6=l-a4;if a6>0 then k[l]=k[a6]else k[l]=w[a(O,P+a6)]end;if l==Q then R()end end end end end;local function a7()local a8,a9,aa=T(5)+257,T(5)+1,T(4)+4;local y={}for g=0,18 do y[g]=0 end;for g=1,aa do y[v[g]]=T(3)end;local ab=x(y,19)local ac=0;while ac<a8+a9 do local E=W(ab)if E<16 then y[ac]=E;ac=ac+1 else local ad,ae=0,0;if E==16 then ad=y[ac-1]ae=3+T(2)elseif E==17 then ae=3+T(3)else ae=11+T(7)end;for a5=1,ae do y[ac]=ad;ac=ac+1 end end end;return x(y,a8,0),x(y,a9,a8)end;local af;repeat af=T(1)local ag=T(2)if ag==0 then M,N=0,0;local D=a(K,L)+a(K,L+1)*256;L=L+4;for g=0,D-1 do l=l+1;k[l]=w[a(K,L+g)]if l==Q then R()end end;L=L+D elseif ag==1 then a0(I())elseif ag==2 then a0(a7())else error("invalid block type",0)end until af==1;if l>0 then j[#j+1]=d(k,"",1,l)end;return d(j)end;local function ah(S)local f,m=1,0;for g=1,#S do f=(f+a(S,g))%65521;m=(m+f)%65521 end;return m*65536+f end;local ai=_ENV or getfenv()local function aj(ak,al,am)local an,ao;if type(loadstring)=="function"and type(setfenv)=="function"then an,ao=loadstring(ak,"@"..al)if an then setfenv(an,am or ai)end else an,ao=load(ak,"@"..al,"t",am or ai)end;return an,ao end
 local bootUI = {}
 do
-local logo = {
-"LLLLLLLLLLLLLLLLLLLL",
-"LWWWWLLLLLLLLLLLLLLL",
-"LWGGGGGGGGGGGGGGGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LGGGKKKKGGGGKKKKGGGL",
-"LGGGKKKKGGGGKKKKGGGL",
-"LGGGKKKKGGGGKKKKGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LGGGGGGGGGGKKKGGGGGL",
-"LGGGGGGGGGGKKKGGGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LGGGGGGGGGGGGGGGGGGL",
-"LLLLLLLLLLLLLLLLLLLL",
-}
-local palette = {
-["L"] = colors.lime,
-["G"] = colors.green,
-["K"] = colors.black,
-["W"] = colors.white,
-}
 local exts = {
 { "S", colors.blue },
 { "G", colors.lightBlue },
@@ -50,52 +27,379 @@ end
 function bootUI.chime()
 local lv = readSoundLevel()
 if lv <= 0 then return end
-local vol = math.max(0.4, math.min(1.5, (lv / 7) * 1.4))
+-- soft F# major chord with a long fade, in the spirit of classic Mac start-up sounds
+local buf
 for _, name in ipairs(peripheral.getNames()) do
 local ok, ptype = pcall(peripheral.getType, name)
 if ok and ptype == "speaker" then
-pcall(peripheral.call, name, "playNote", "bass", vol, 0)
-pcall(peripheral.call, name, "playNote", "harp", vol, 12)
-pcall(peripheral.call, name, "playNote", "pling", vol, 16)
-pcall(peripheral.call, name, "playNote", "pling", vol, 19)
-pcall(peripheral.call, name, "playNote", "chime", vol * 0.85, 24)
+local okM, methods = pcall(peripheral.getMethods, name)
+local pcm = false
+for _, m in ipairs(okM and methods or {}) do if m == "playAudio" then pcm = true end end
+if pcm then
+if not buf then
+buf = {}
+local len = 76800
+for i = 1, len do buf[i] = 0 end
+for _, v in ipairs({ {92.5, 26}, {138.59, 20}, {185, 24}, {233.08, 17}, {277.18, 17}, {369.99, 15} }) do
+local step, amp, sin = 2 * math.pi * v[1] / 48000, v[2], math.sin
+for i = 1, len do
+local a = step * i
+buf[i] = buf[i] + amp * (sin(a) + 0.25 * sin(2.003 * a))
+end
+end
+local env, fall = 1, math.exp(-2 / 48000)
+for i = 1, len do
+local edge = math.min(1, i / 1200, (len - i) / 9600)
+buf[i] = math.floor(math.max(-128, math.min(127, buf[i] * env * edge)))
+env = env * fall
+end
+end
+pcall(peripheral.call, name, "playAudio", buf, math.min(2, lv / 5))
+else
+local vol = math.max(0.4, math.min(1.5, (lv / 7) * 1.4))
+for _, note in ipairs({ {"bass", 0}, {"bass", 7}, {"harp", 0}, {"harp", 4}, {"harp", 7}, {"harp", 12} }) do
+pcall(peripheral.call, name, "playNote", note[1], vol, note[2])
 end
 end
 end
-local function drawLogo(ox, oy)
-for cy = 0, 4 do
-for cx = 0, 9 do
-local p, cnt = {}, {}
-for py = 0, 2 do
-for px = 0, 1 do
-local ch = logo[cy * 3 + py + 1]:sub(cx * 2 + px + 1, cx * 2 + px + 1)
-local col = palette[ch] or colors.lime
-p[#p + 1] = col
-cnt[col] = (cnt[col] or 0) + 1
 end
 end
-local first, second
-for i = 1, 6 do
-local v = p[i]
-if not first or cnt[v] > cnt[first] then
-if v ~= first then second = first; first = v end
-elseif v ~= first and (not second or cnt[v] > cnt[second]) then
-second = v
+local pixelbox=(function()
+local pixelbox = {initialized=false,shared_data={},internal={}}
+pixelbox.url     = "https://pixels.devvie.cc"
+pixelbox.license = [[MIT License
+Copyright (c) 2024 9551Dev
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+]]
+local box_object = {}
+local t_cat  = table.concat
+local sampling_lookup = {
+{2,3,4,5,6},
+{4,1,6,3,5},
+{1,4,5,2,6},
+{2,6,3,5,1},
+{3,6,1,4,2},
+{4,5,2,3,1}
+}
+local texel_character_lookup  = load("return {"..string.rep("false,",599).."[0]=false}","=pb_preload","t")()
+local texel_foreground_lookup = load("return {"..string.rep("false,",599).."[0]=false}","=pb_preload","t")()
+local texel_background_lookup = load("return {"..string.rep("false,",599).."[0]=false}","=pb_preload","t")()
+local to_blit = {}
+pixelbox.internal.texel_character_lookup  = texel_character_lookup
+pixelbox.internal.texel_foreground_lookup = texel_foreground_lookup
+pixelbox.internal.texel_background_lookup = texel_background_lookup
+pixelbox.internal.to_blit_lookup  = to_blit
+pixelbox.internal.sampling_lookup = sampling_lookup
+local function generate_identifier(s1,s2,s3,s4,s5,s6)
+return  s2 * 1 +
+s3 * 3 +
+s4 * 4 +
+s5 * 20 +
+s6 * 100
+end
+local function calculate_texel(v1,v2,v3,v4,v5,v6)
+local texel_data = {v1,v2,v3,v4,v5,v6}
+local state_lookup = {}
+for i=1,6 do
+local subpixel_state = texel_data[i]
+local current_count = state_lookup[subpixel_state]
+state_lookup[subpixel_state] = current_count and current_count + 1 or 1
+end
+local sortable_states = {}
+for k,v in pairs(state_lookup) do
+sortable_states[#sortable_states+1] = {
+value = k,
+count = v
+}
+end
+table.sort(sortable_states,function(a,b)
+return a.count > b.count
+end)
+local texel_stream = {}
+for i=1,6 do
+local subpixel_state = texel_data[i]
+if subpixel_state == sortable_states[1].value then
+texel_stream[i] = 1
+elseif subpixel_state == sortable_states[2].value then
+texel_stream[i] = 0
+else
+local sample_points = sampling_lookup[i]
+for sample_index=1,5 do
+local sample_subpixel_index = sample_points[sample_index]
+local sample_state          = texel_data   [sample_subpixel_index]
+local common_state_1 = sample_state == sortable_states[1].value
+local common_state_2 = sample_state == sortable_states[2].value
+if common_state_1 or common_state_2 then
+texel_stream[i] = common_state_1 and 1 or 0
+break
 end
 end
-for i = 1, 6 do
-if p[i] ~= first and p[i] ~= second then p[i] = first end
-end
-local br, fg, z = p[6], p[6], 0
-for i = 1, 5 do
-if p[i] ~= br then fg = p[i]; z = z + q[i - 1] end
-end
-term.setCursorPos(ox + cx, oy + cy)
-term.setTextColor(fg)
-term.setBackgroundColor(br)
-term.write(b(128 + z))
 end
 end
+local char_num = 128
+local stream_6 = texel_stream[6]
+if texel_stream[1] ~= stream_6 then char_num = char_num + 1  end
+if texel_stream[2] ~= stream_6 then char_num = char_num + 2  end
+if texel_stream[3] ~= stream_6 then char_num = char_num + 4  end
+if texel_stream[4] ~= stream_6 then char_num = char_num + 8  end
+if texel_stream[5] ~= stream_6 then char_num = char_num + 16 end
+local state_1,state_2
+if #sortable_states > 1 then
+state_1 = sortable_states[  stream_6+1].value
+state_2 = sortable_states[2-stream_6  ].value
+else
+state_1 = sortable_states[1].value
+state_2 = sortable_states[1].value
+end
+return char_num,state_1,state_2
+end
+local function base_n_rshift(n,base,shift)
+return math.floor(n/(base^shift))
+end
+local real_entries = 0
+local function generate_lookups()
+for i = 0, 15 do
+to_blit[2^i] = ("%x"):format(i)
+end
+for encoded_pattern=0,6^6 do
+local subtexel_1 = base_n_rshift(encoded_pattern,6,0) % 6
+local subtexel_2 = base_n_rshift(encoded_pattern,6,1) % 6
+local subtexel_3 = base_n_rshift(encoded_pattern,6,2) % 6
+local subtexel_4 = base_n_rshift(encoded_pattern,6,3) % 6
+local subtexel_5 = base_n_rshift(encoded_pattern,6,4) % 6
+local subtexel_6 = base_n_rshift(encoded_pattern,6,5) % 6
+local pattern_lookup = {}
+pattern_lookup[subtexel_6] = 5
+pattern_lookup[subtexel_5] = 4
+pattern_lookup[subtexel_4] = 3
+pattern_lookup[subtexel_3] = 2
+pattern_lookup[subtexel_2] = 1
+pattern_lookup[subtexel_1] = 0
+local pattern_identifier = generate_identifier(
+pattern_lookup[subtexel_1],pattern_lookup[subtexel_2],
+pattern_lookup[subtexel_3],pattern_lookup[subtexel_4],
+pattern_lookup[subtexel_5],pattern_lookup[subtexel_6]
+)
+if not texel_character_lookup[pattern_identifier] then
+real_entries = real_entries + 1
+local character,sub_state_1,sub_state_2 = calculate_texel(
+subtexel_1,subtexel_2,
+subtexel_3,subtexel_4,
+subtexel_5,subtexel_6
+)
+local color_1_location = pattern_lookup[sub_state_1] + 1
+local color_2_location = pattern_lookup[sub_state_2] + 1
+texel_foreground_lookup[pattern_identifier] = color_1_location
+texel_background_lookup[pattern_identifier] = color_2_location
+texel_character_lookup[pattern_identifier] = string.char(character)
+end
+end
+end
+pixelbox.internal.generate_lookups = generate_lookups
+pixelbox.internal.calculate_texel  = calculate_texel
+pixelbox.internal.make_pattern_id  = generate_identifier
+pixelbox.internal.base_n_rshift    = base_n_rshift
+function pixelbox.make_canvas_scanline(y_coord)
+return setmetatable({},{__newindex=function(self,key,value)
+if type(key) == "number" and key%1 ~= 0 then
+error(("Tried to write a float pixel. x:%s y:%s"):format(key,y_coord),2)
+else rawset(self,key,value) end
+end})
+end
+function pixelbox.make_canvas(source_table)
+local dummy_OOB = pixelbox.make_canvas_scanline("NONE")
+local dummy_mt  = getmetatable(dummy_OOB)
+function dummy_mt.tostring() return "pixelbox_dummy_oob" end
+return setmetatable(source_table or {},{__index=function(_,key)
+if type(key) == "number" and key%1 ~= 0 then
+error(("Tried to write float scanline. y:%s"):format(key),2)
+end
+return dummy_OOB
+end})
+end
+function pixelbox.setup_canvas(box,canvas_blank,color,keep_content)
+for y=1,box.height do
+local scanline
+if not rawget(canvas_blank,y) then
+scanline = pixelbox.make_canvas_scanline(y)
+rawset(canvas_blank,y,scanline)
+else
+scanline = canvas_blank[y]
+end
+for x=1,box.width do
+if not (scanline[x] and keep_content) then
+scanline[x] = color
+end
+end
+end
+return canvas_blank
+end
+function pixelbox.restore(box,color,keep_existing,keep_content)
+if not keep_existing then
+local new_canvas = pixelbox.setup_canvas(box,pixelbox.make_canvas(),color)
+box.canvas = new_canvas
+box.CANVAS = new_canvas
+else
+pixelbox.setup_canvas(box,box.canvas,color,keep_content)
+end
+end
+local color_lookup  = {}
+local texel_body    = {0,0,0,0,0,0}
+function box_object:render()
+local term = self.term
+local blit_line,set_cursor = term.blit,term.setCursorPos
+local canv = self.canvas
+local char_line,fg_line,bg_line = {},{},{}
+local x_offset,y_offset = self.x_offset,self.y_offset
+local width,height      = self.width,   self.height
+local sy = 0
+for y=1,height,3 do
+sy = sy + 1
+local layer_1 = canv[y]
+local layer_2 = canv[y+1]
+local layer_3 = canv[y+2]
+local n = 0
+for x=1,width,2 do
+local xp1 = x+1
+local b1,b2,b3,b4,b5,b6 =
+layer_1[x],layer_1[xp1],
+layer_2[x],layer_2[xp1],
+layer_3[x],layer_3[xp1]
+local char,fg,bg = " ",1,b1
+local single_color = b2 == b1
+and  b3 == b1
+and  b4 == b1
+and  b5 == b1
+and  b6 == b1
+if not single_color then
+color_lookup[b6] = 5
+color_lookup[b5] = 4
+color_lookup[b4] = 3
+color_lookup[b3] = 2
+color_lookup[b2] = 1
+color_lookup[b1] = 0
+local pattern_identifier =
+color_lookup[b2]       +
+color_lookup[b3] * 3   +
+color_lookup[b4] * 4   +
+color_lookup[b5] * 20  +
+color_lookup[b6] * 100
+local fg_location = texel_foreground_lookup[pattern_identifier]
+local bg_location = texel_background_lookup[pattern_identifier]
+texel_body[1] = b1
+texel_body[2] = b2
+texel_body[3] = b3
+texel_body[4] = b4
+texel_body[5] = b5
+texel_body[6] = b6
+fg = texel_body[fg_location]
+bg = texel_body[bg_location]
+char = texel_character_lookup[pattern_identifier]
+end
+n = n + 1
+char_line[n] = char
+fg_line  [n] = to_blit[fg]
+bg_line  [n] = to_blit[bg]
+end
+set_cursor(1+x_offset,sy+y_offset)
+blit_line(
+t_cat(char_line,""),
+t_cat(fg_line,  ""),
+t_cat(bg_line,  "")
+)
+end
+end
+function box_object:clear(color)
+pixelbox.restore(self,to_blit[color or ""] and color or self.background,true,false)
+end
+function box_object:set_pixel(x,y,color)
+self.canvas[y][x] = color
+end
+function box_object:set_canvas(canvas)
+self.canvas = canvas
+self.CANVAS = canvas
+end
+function box_object:resize(w,h,color)
+self.term_width  = math.floor(w+0.5)
+self.term_height = math.floor(h+0.5)
+self.width       = math.floor(w+0.5)*2
+self.height      = math.floor(h+0.5)*3
+pixelbox.restore(self,color or self.background,true,true)
+end
+function pixelbox.new(terminal,bg,modules)
+local box = {
+modules = {module_functions={}}
+}
+box.background = bg or terminal.getBackgroundColor()
+local w,h = terminal.getSize()
+box.term  = terminal
+setmetatable(box,{__index = function(_,key)
+local module_fn = rawget(box.modules.module_functions,key)
+if module_fn then
+return box.modules[module_fn.id].__fn[module_fn.name]
+end
+return rawget(box_object,key)
+end})
+box.__pixelbox_lite = true
+box.term_width  = w
+box.term_height = h
+box.width       = w*2
+box.height      = h*3
+box.x_offset = 0
+box.y_offset = 0
+pixelbox.restore(box,box.background)
+if not pixelbox.initialized then
+generate_lookups()
+pixelbox.initialized = true
+end
+return box
+end
+return pixelbox
+end)()
+local function drawBack()
+local box=pixelbox.new(term.current(),colors.lightGray)
+for y=1,box.height do for x=1,box.width do
+local col=colors.lightBlue
+if y>box.height*0.35 and (x+y)%2==0 or y>box.height*0.65 then col=colors.blue end
+local hill=box.height-8-math.floor(math.sin(x/11)*5)
+if y>hill then col=(y<hill+3) and colors.lime or colors.green end
+box:set_pixel(x,y,col)
+end end
+box:render()
+end
+local function drawLogo(ox,oy)
+local box=pixelbox.new(term.current(),colors.white)
+box:resize(16,6)
+box.x_offset,box.y_offset=ox-1,oy-1
+for y=1,18 do for x=1,32 do
+local dx,dy=math.abs(x-16.5),math.abs(y-9.5)
+local col=colors.white
+local d=(dx/13)^4+(dy/8.6)^4
+if d<=1 then
+col=colors.lime
+if d<0.5 then col=colors.green end
+if x>=8 and x<=12 and y>=6 and y<=9 or x>=21 and x<=25 and y>=6 and y<=9 then col=colors.black end
+if (x==9 or x==22) and y==6 then col=colors.white end
+if x>=16 and x<=20 and y>=12 and y<=13 then col=colors.black end
+if x>=6 and x<=10 and y==3 or x==6 and y<=5 and y>=3 then col=colors.white end
+elseif y>=17 and dx<13 then col=colors.lightGray end
+box:set_pixel(x,y,col)
+end end
+box:render()
 end
 local function fillRect(x, y, w, h, bg, fg, ch)
 term.setBackgroundColor(bg)
@@ -118,7 +422,7 @@ cardH = math.min(termH - 2, 16)
 cardX = math.max(1, c((termW - cardW) / 2) + 1)
 cardY = math.max(1, c((termH - cardH) / 2) + 1)
 drawnBg = true
-fillRect(1, 1, termW, termH, colors.lightGray, colors.gray, " ")
+drawBack()
 fillRect(cardX + 1, cardY + 1, cardW, cardH, colors.gray)
 fillRect(cardX, cardY, cardW, cardH, colors.white)
 fillRect(cardX, cardY, cardW, 1, colors.blue, colors.white, " ")
@@ -130,7 +434,7 @@ term.setBackgroundColor(colors.blue)
 term.write(hdr)
 end
 if cardH >= 13 then
-drawLogo(cardX + c((cardW - 10) / 2), cardY + 2)
+drawLogo(cardX + c((cardW - 16) / 2), cardY + 1)
 end
 local title = "Welcome to SlimeOS"
 local ty = cardY + (cardH >= 13 and 8 or 3)
