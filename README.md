@@ -1,8 +1,9 @@
 # SlimeOS
 
-Version **Release 2.0** · 2026-12-29 · build 43
+Version **Release 2.0** · 2026-12-31 · build 123
 
 ## What's New in Release 2.0
+- **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Apple menu.
 - **Mac OS 9.0 Platinum UI**: redesigned windows, active/inactive title bars, drop shadows, top menu bar, Start/Slime menu, selection highlights, and desktop icon outlines.
 - **Boot Screen & Startup Chime**: colored SlimeOS 2.0 splash screen with a square Minecraft Slime logo, progress bar, extension badges, and Mac OS 9.0 startup chord.
 - **Slime Paint 2.0**: full 16-color palette (FG/BG), colored readable tools, and 1-page scaled printing via `Imagewriter`.
