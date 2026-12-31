@@ -514,6 +514,8 @@ bootUI.draw(0.15, "Loading System...", 1)
 local at=fs.combine(ar,"System Folder/System")local au,av=as(at,"t",_ENV or getfenv())if not au then error("Cannot load SlimeOS System pack: "..tostring(av),0)end;local aw,ax=pcall(au)au=nil;if type(collectgarbage)=="function"then collectgarbage("collect")end;if not aw or type(ax)~="table"then error("SlimeOS System pack is damaged: "..tostring(ax),0)end
 bootUI.draw(0.25, "Loading Finder...", 2)
 local ay=fs.combine(ar,"System Folder/Finder")local az,aA=as(ay,"t",_ENV or getfenv())if not az then error("Cannot load SlimeOS Finder: "..tostring(aA),0)end;local aB,aC=pcall(az)az=nil;if not aB or type(aC)~="table"then error("SlimeOS Finder is damaged: "..tostring(aC),0)end;for a5,aD in ipairs(aC)do ax[#ax+1]=aD end;aC=nil;local aE,aF={},0;for a5,aD in ipairs(ax)do if type(aD)~="table"or type(aD[1])~="string"or type(aD[2])~="number"or type(aD[3])~="number"or type(aD[4])~="string"or aE[aD[1]]then error("Invalid entry in SlimeOS System pack",0)end;aE[aD[1]]=aD;if aD[1]:match("^%.slimeos/lib/")then aF=aF+1 end end;if aF==0 then error("SlimeOS System pack has no libraries",0)end
+local LAZY={}for _,n in ipairs({"clipboard","clock","about","devices","calculator","slimecloud"})do local k=".slimeos/lib/apps/"..n..".lua"if aE[k]then LAZY[k]=true;aF=aF-1 end end
+if aE[".slimeos/lib/pixelbox.lua"]then aF=aF-1 end;local PBX
 local totalLibs=aF
 local function aG(aD)if not aD or type(aD[4])~="string"then return nil,"Missing packed system component"end;local aH=aD[4]aD[4]=nil;local ak=J(h(aH))aH=nil;if#ak~=aD[2]or ah(ak)~=aD[3]then return nil,"Checksum mismatch: "..aD[1]end;return ak end
 local aI=ai.loadfile or as;local aJ
@@ -523,6 +525,8 @@ local aN=aM:find("%.slimeos/lib/")
 local aO=aN and aM:sub(aN)or nil
 local aD=aO and aE[aO]
 if aD and aD[4]then
+if aO==".slimeos/lib/pixelbox.lua"then if not PBX then local keep=aD[4]local src,e1=aG(aD)aD[4]=keep;if not src then return nil,e1 end;PBX=aj(src,aK,am or ai)()end;return function()return PBX end end
+if LAZY[aO]then local keep=aD[4]local src,e1=aG(aD)aD[4]=keep;if not src then return nil,e1 end;return aj(src,aK,am or ai)end
 local ak,aP=aG(aD)
 if not ak then return nil,aP end
 local an,ao=aj(ak,aK,am or ai)
@@ -537,7 +541,7 @@ if doneLibs%4==0 or aF<=0 then ap()end
 if aF<=0 then
 bootUI.draw(1,"Welcome to SlimeOS",8)
 if type(sleep)=="function"then sleep(0.15)end
-ai.loadfile=aI;ax=nil;aE=nil;aJ=nil
+ax=nil
 if type(collectgarbage)=="function"then collectgarbage("collect")end
 end
 return an
