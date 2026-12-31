@@ -8,7 +8,7 @@ Version **Release 2.0** · 2026-12-29 · build 43
 - **Slime Paint 2.0**: full 16-color palette (FG/BG), colored readable tools, and 1-page scaled printing via `Imagewriter`.
 - **Minecraft Clock**: rotating Minecraft-style Day/Night dial with Sun/Moon/twilight sky, digital readout, and 12H/24H toggle.
 - **Devices & Calculator**: redesigned Platinum interfaces with pixel-art driver icons in Devices and color-coded keys + keyboard input in Calculator.
-- **Control Panel & Wallpapers**: 8 procedural wallpapers (`Hills`, `Night City`, `Slime`, `Solid color`, `Ocean`, `Sunset`, `Forest`, `Matrix`).
+- **Control Panel & Wallpapers**: 8 procedural wallpapers (`Hills`, `Night City`, `Slime`, `Solid color`, `Ocean`, `Sunset`, `Forest`, `Slimes`).
 - **Performance & VFS**: O(1) `blit` color lookup, zero-allocation window canvas, faster boot & kernel loop, and precomputed VFS protection checks.
 - **Standalone Games**: `Snake.lua` (with chiptune music, SFX, turn queue, and custom icon), `Frogger.lua`, and `Tetris.lua` for separate floppy disks.
 
