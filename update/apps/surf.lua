@@ -2032,7 +2032,7 @@ transforms = transforms,
 end)("Pine3D")
 end
 
-local wm, screen = ...
+local wm, screen, G = ...
 local function lib(name)
   local ok, m = pcall(function() return require(name) end)
   return ok and m or nil
@@ -2632,9 +2632,92 @@ function F.box(value)
   return value .. string.rep(" ", width - #value)
 end
 
+-- "wget run ..." and similar commands in the page text become links
+function F.command(words, i)
+  local function clean(k)
+    local w = words[i + k]
+    if not w or (k > 0 and w.br) then return "" end
+    return (w.text:gsub("^[`\"'%(%[%$>]+", ""):gsub("[`\"'%)%]%.,;:!]+$", ""))
+  end
+  local tool, a, b, c = clean(0), clean(1), clean(2), clean(3)
+  if tool == "wget" then
+    if a == "run" and b:match("^https?://[^/]") then return { "wget", "run", b }, 3 end
+    if a:match("^https?://[^/]") then
+      if b:match("^[%w_%-%./]+%.%a%w*$") then return { "wget", a, b }, 3 end
+      return { "wget", a }, 2
+    end
+  elseif tool == "pastebin" and b:match("^%w+$") and #b >= 6 then
+    if a == "run" then return { "pastebin", "run", b }, 3 end
+    if a == "get" and c:match("^[%w_%-%./]+$") then return { "pastebin", "get", b, c }, 4 end
+  end
+end
+
+function F.findCommands(paper)
+  local words = {}
+  for _, row in ipairs(lines) do
+    for _, seg in ipairs(row) do
+      if not seg.img and seg[1]:find("%S") then
+        local last = words[#words]
+        if seg.glue and last then
+          last.text = last.text .. seg[1]
+          last.segs[#last.segs + 1] = seg
+        else
+          words[#words + 1] = { text = seg[1], segs = { seg }, br = seg.br }
+        end
+      end
+    end
+  end
+  for i = 1, #words do
+    local args, n = F.command(words, i)
+    if args then
+      links[#links + 1] = table.concat(args, " ")
+      F.cmds[#links] = args
+      for k = i, i + n - 1 do
+        for _, seg in ipairs(words[k].segs) do
+          local back = seg[4] or paper
+          seg[2] = #links
+          seg[3] = (back == colors.black or back == colors.blue or back == colors.gray) and colors.lightBlue or colors.blue
+        end
+      end
+    end
+  end
+end
+
+-- runs the command full screen, the same way SlimeOS runs a program
+function F.run(args)
+  if not (G and G.runProgram) then note = "Update SlimeOS to run commands" return end
+  local ru = native()
+  local code = "local args = " .. textutils.serialize(args) .. "\n"
+    .. "local ask = " .. string.format("%q", ru and "Выполнить эту команду?" or "Run this command?") .. "\n"
+    .. "local done = " .. string.format("%q", ru and "Нажмите любую клавишу..." or "Press any key to return...") .. "\n"
+    .. [==[
+print(table.concat(args, " "))
+print()
+write(ask .. " (y/n) ")
+while true do
+  local _, ch = os.pullEvent("char")
+  ch = ch:lower()
+  if ch == "n" then return end
+  if ch == "y" then break end
+end
+print("y")
+shell.run(table.unpack(args))
+print()
+print(done)
+os.pullEvent("key")
+]==]
+  local path = ".surf.run.lua"
+  local f = fs.open(path, "w")
+  if not f then note = "Cannot write " .. path return end
+  f.write(code)
+  f.close()
+  G.runProgram(path)
+  fs.delete(path)
+end
+
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
-  F.controls = {}
+  F.controls, F.cmds = {}, {}
   local form, count_, buttonLink = nil, 0, false
   -- every field of a form; the ones on screen also become clickable
   local function field(kind, attr, default)
@@ -2743,9 +2826,11 @@ local function render(html, base)
     lines[#lines + 1] = row
   end
   local lineStyle = root
+  local hard = true  -- a block or <br> ended, so a command cannot continue
   local grid, cell  -- table being collected
 
   local function newline(blank)
+    hard = true
     if cell then space = true return end
     if x > 0 then put(line, lineStyle) end
     if blank and lines[#lines] and #lines[#lines] > 0 then lines[#lines + 1] = {} end
@@ -2756,6 +2841,8 @@ local function render(html, base)
     local seg = { word, link, ink(st.fg, st.bg, link), st.bg }
     if st.button then seg[3], seg[4] = colors.black, colors.lightGray end
     if cell then cell[#cell + 1] = seg space = false return end
+    -- glue: no space before this word; br: it starts a new block
+    local br, glue = hard, not space and not hard
     -- Windows-1251 Cyrillic has no pixel glyphs, so such headings stay small
     local wide = st.heading and not big and not word:find("[\160-\255]")
     if x > 0 and (line.wide or false) ~= (wide or false) then newline() end
@@ -2772,10 +2859,12 @@ local function render(html, base)
     while size(word) > limit do
       local n = #word - 1
       while n > 1 and size(word:sub(1, n)) > limit do n = n - 1 end
-      put({ { word:sub(1, n), link, seg[3], seg[4] }, wide = wide }, st)
+      put({ { word:sub(1, n), link, seg[3], seg[4], glue = glue, br = br }, wide = wide }, st)
+      glue, br = true, false
       word = word:sub(n + 1)
     end
-    seg[1] = word
+    seg[1], seg.glue, seg.br = word, glue, br
+    hard = false
     line.wide = wide or nil
     line[#line + 1] = seg
     x = x + size(word)
@@ -3076,6 +3165,7 @@ local function render(html, base)
   end
   endTable()
   newline()
+  F.findCommands(paper)
 end
 
 local RECENT, recent = ".surf.recent", {}
@@ -3755,7 +3845,9 @@ local function onClick(_, x, y)
     for _, seg in ipairs(lines[row + scroll] or {}) do
       if x > at and x <= at + #seg[1] then
         if seg[2] then
-          if F.controls[seg[2]] then F.activate(seg[2]) else navigate(links[seg[2]]) end
+          if F.controls[seg[2]] then F.activate(seg[2])
+          elseif F.cmds[seg[2]] then sel = seg[2] F.run(F.cmds[seg[2]])
+          else navigate(links[seg[2]]) end
           return
         end
         if seg.pic then viewPicture(seg.pic) return end
@@ -3820,6 +3912,7 @@ local function onKey(_, key)
       end
     end
   elseif key == keys.enter and F.controls[sel] then F.activate(sel)
+  elseif key == keys.enter and F.cmds[sel] then F.run(F.cmds[sel])
   elseif key == keys.enter and links[sel] then navigate(links[sel])
   else return false end
   return true
