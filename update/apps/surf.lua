@@ -32,7 +32,109 @@ for k, v in pairs({ [0x401] = "Yo", [0x451] = "yo", [0x404] = "Ye", [0x454] = "y
   RU[k] = v
 end
 
+-- Cyrillic: the CC font has none, so it is drawn with a 5-pixel-high font made of teletext blocks.
+-- In this mode bytes 128..159 stand for the 32 letters A..YA (YO is shown as E).
+local russian = true
+local NAMES = {}
+for s in ("A,B,V,G,D,E,Zh,Z,I,Y,K,L,M,N,O,P,R,S,T,U,F,Kh,Ts,Ch,Sh,Shch,',Y,',E,Yu,Ya,"):gmatch("([^,]*),") do
+  NAMES[#NAMES + 1] = s
+end
+
+local FONT = {}  -- each glyph: width, then five rows as bit masks
+local function def(ch, w, a, b, c, d, e) FONT[ch] = { w, a, b, c, d, e } end
+do
+  local cyr = "3 2 5 7 5 5;3 7 4 6 5 6;3 6 5 6 5 6;3 7 4 4 4 4;5 14 10 10 31 17;3 7 4 6 4 7;5 21 21 14 21 21;3 6 1 2 1 6;"
+    .. "4 9 9 11 13 9;4 6 0 9 11 13;3 5 5 6 5 5;3 3 5 5 5 5;5 17 27 21 17 17;3 5 5 7 5 5;3 2 5 5 5 2;3 7 5 5 5 5;"
+    .. "3 6 5 6 4 4;3 3 4 4 4 3;3 7 2 2 2 2;3 5 5 3 1 6;5 14 21 21 14 4;3 5 5 2 5 5;4 10 10 10 15 1;3 5 5 3 1 1;"
+    .. "5 21 21 21 21 31;5 21 21 21 31 1;4 12 4 6 5 6;5 17 17 25 21 25;3 4 4 6 5 6;3 6 1 3 1 6;5 18 21 29 21 18;3 3 5 3 5 5;"
+  local n = 128
+  for one in cyr:gmatch("[^;]+") do
+    local v = {}
+    for d in one:gmatch("%d+") do v[#v + 1] = tonumber(d) end
+    FONT[string.char(n)] = v
+    n = n + 1
+  end
+  local function set(chars, list)
+    local i = 1
+    for one in list:gmatch("[^;]+") do
+      local v = {}
+      for d in one:gmatch("%d+") do v[#v + 1] = tonumber(d) end
+      FONT[chars:sub(i, i)] = v
+      i = i + 1
+    end
+  end
+  set("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "3 2 5 7 5 5;3 6 5 6 5 6;3 3 4 4 4 3;3 6 5 5 5 6;3 7 4 6 4 7;3 7 4 6 4 4;3 3 4 5 5 3;"
+    .. "3 5 5 7 5 5;3 7 2 2 2 7;3 1 1 1 5 2;3 5 5 6 5 5;3 4 4 4 4 7;5 17 27 21 17 17;4 9 13 11 9 9;3 2 5 5 5 2;3 6 5 6 4 4;"
+    .. "3 2 5 5 6 3;3 6 5 6 5 5;3 3 4 2 1 6;3 7 2 2 2 2;3 5 5 5 5 7;3 5 5 5 5 2;5 17 17 21 27 17;3 5 5 2 5 5;3 5 5 2 2 2;3 7 1 2 4 7")
+  set("0123456789", "3 7 5 5 5 7;3 2 6 2 2 7;3 6 1 2 4 7;3 6 1 2 1 6;3 5 5 7 1 1;3 7 4 6 1 6;3 3 4 6 5 2;3 7 1 2 2 2;3 2 5 2 5 2;3 2 5 3 1 6")
+  set(".,!:'?-()\"/*+=%_<>[]", "1 0 0 0 0 1;2 0 0 0 1 2;1 1 1 1 0 1;1 0 1 0 1 0;1 1 1 0 0 0;3 6 1 2 0 2;3 0 0 7 0 0;2 1 2 2 2 1;"
+    .. "2 2 1 1 1 2;3 5 5 0 0 0;3 1 1 2 4 4;3 0 5 2 5 0;3 0 2 7 2 0;3 0 7 0 7 0;3 5 1 2 4 5;3 0 0 0 0 7;3 1 2 4 2 1;3 4 2 1 2 4;2 3 2 2 2 3;2 3 1 1 1 3")
+  def(";", 2, 0, 1, 0, 1, 2)
+  def(" ", 2, 0, 0, 0, 0, 0)
+end
+
+local function font(ch) return FONT[ch] or FONT[ch:upper()] or FONT["?"] end
+
+-- width in pixels, including the gap after every letter
+local function width(s)
+  local n = 0
+  for ch in s:gmatch(".") do n = n + font(ch)[1] + 1 end
+  return n
+end
+
+local function latin(s)
+  return (s:gsub("[\128-\159]", function(c) return NAMES[c:byte() - 127]:lower() end))
+end
+
+-- one line of text segments becomes two rows of teletext characters
+local function bigRows(line, cols)
+  local pix, linkAt, plain, x = { {}, {}, {}, {}, {} }, {}, "", 0
+  for _, seg in ipairs(line) do
+    plain = plain .. latin(seg[1])
+    for ch in seg[1]:gmatch(".") do
+      local g = font(ch)
+      for dx = 0, g[1] do
+        linkAt[x + dx] = seg[2]
+        if dx < g[1] then
+          for y = 1, 5 do
+            if math.floor(g[y + 1] / 2 ^ (g[1] - 1 - dx)) % 2 == 1 then pix[y][x + dx] = true end
+          end
+        end
+      end
+      x = x + g[1] + 1
+    end
+  end
+  local rows = { {}, {} }
+  for cy = 0, 1 do
+    for cx = 0, math.min(cols, math.ceil(x / 2)) - 1 do
+      local link = linkAt[cx * 2] or linkAt[cx * 2 + 1]
+      local ink = link and colors.blue or colors.black
+      local function lit(n)
+        local row = pix[cy * 3 + math.floor(n / 2) + 1]
+        return row ~= nil and row[cx * 2 + n % 2] == true
+      end
+      local last, bits = lit(5), 0
+      for n = 0, 4 do
+        if lit(n) ~= last then bits = bits + 2 ^ n end
+      end
+      rows[cy + 1][cx + 1] = { string.char(128 + bits), link, last and colors.white or ink,
+        last and ink or colors.white, img = true, font = true }
+    end
+  end
+  if rows[1][1] then rows[1][1].plain = plain end
+  return rows
+end
+
+local function native() return settings and settings.get("slimeos.language") == "ru" end
 local function glyph(n)
+  if native() then  -- the font pack keeps Cyrillic at the Windows-1251 codes
+    if n >= 0x410 and n <= 0x44F then return string.char(192 + n - 0x410) end
+    if n == 0x401 then return "\168" elseif n == 0x451 then return "\184" end
+  end
+  if russian then
+    if n >= 0x410 and n <= 0x44F then return string.char(128 + (n - 0x410) % 32) end
+    if n == 0x401 or n == 0x451 then return string.char(133) end
+  end
   if RU[n] then return RU[n] end
   if n == 9 or n == 10 or n == 13 then return " " end
   if (n >= 32 and n < 127) or (n > 160 and n < 256) then return string.char(n) end
@@ -44,7 +146,7 @@ local function decode(s, cp1251)
     return (s:gsub("[\128-\255]", function(c)
       local b = c:byte()
       if b >= 192 then return glyph(b - 192 + 0x410) end
-      if b == 168 then return "Yo" elseif b == 184 then return "yo" end
+      if b == 168 then return glyph(0x401) elseif b == 184 then return glyph(0x451) end
       return "?"
     end))
   end
@@ -292,21 +394,33 @@ local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
   local line, x, space, link = {}, 0, false, nil
+  local big = russian and not native() and (html:find("[\128-\159]") or html:find("&#1[01]%d%d;")) ~= nil
+  local limit, gapWidth = big and CW * 2 or CW, big and 3 or 1
+  local function size(s) return big and width(s) or #s end
+  local function put(segments)
+    if big then
+      for _, row in ipairs(bigRows(segments, CW)) do lines[#lines + 1] = row end
+    else
+      lines[#lines + 1] = segments
+    end
+  end
   local function newline(blank)
-    if x > 0 then lines[#lines + 1] = line end
+    if x > 0 then put(line) end
     if blank and lines[#lines] and #lines[#lines] > 0 then lines[#lines + 1] = {} end
     line, x, space = {}, 0, false
   end
   local function add(word)
-    local gap = (space and x > 0) and 1 or 0
-    if x + gap + #word > CW then newline() gap = 0 end
-    if gap == 1 then line[#line + 1] = { " " } x = x + 1 end
-    while #word > CW do
-      lines[#lines + 1] = { { word:sub(1, CW), link } }
-      word = word:sub(CW + 1)
+    local gap = (space and x > 0) and gapWidth or 0
+    if x + gap + size(word) > limit then newline() gap = 0 end
+    if gap > 0 then line[#line + 1] = { " " } x = x + gap end
+    while size(word) > limit do
+      local n = #word - 1
+      while n > 1 and size(word:sub(1, n)) > limit do n = n - 1 end
+      put({ { word:sub(1, n), link } })
+      word = word:sub(n + 1)
     end
     line[#line + 1] = { word, link }
-    x = x + #word
+    x = x + size(word)
     space = false
   end
   local function text(s)
@@ -327,7 +441,7 @@ local function render(html, base)
   while true do
     local a, b, close, tag, attr = html:find("<(/?)([%a!][%w]*)([^>]*)>", pos)
     local chunk = html:sub(pos, (a or 0) - 1)
-    if intitle then title = entities(chunk) elseif chunk ~= "" then text(chunk) end
+    if intitle then title = latin(entities(chunk)) elseif chunk ~= "" then text(chunk) end
     if not a then break end
     pos = b + 1
     tag = tag:lower()
@@ -376,7 +490,7 @@ local function homePage()
   return [[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click Address to type an address or search words.</p>
     <p><a href="http://frogfind.com/">FrogFind search</a></p><p><a href="http://68k.news/">68k News</a></p>
     <p><a href="https://lite.cnn.com/">CNN Lite</a></p><p><a href="https://text.npr.org/">NPR text</a></p>
-    <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print.</p>]] .. saved
+    <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print, T translit.</p>]] .. saved
 end
 
 -- rebuild the page, also after the window is resized
@@ -560,7 +674,9 @@ local function printPage()
   local text = {}
   for _, l in ipairs(lines) do
     local row = ""
-    for _, seg in ipairs(l) do if not seg.img then row = row .. seg[1] end end
+    for _, seg in ipairs(l) do
+      if seg.plain then row = row .. seg.plain elseif not seg.img then row = row .. latin(seg[1]) end
+    end
     text[#text + 1] = row
   end
   if not printer.newPage() then note = "Check paper and ink" return end
@@ -599,7 +715,11 @@ local function act(what)
   elseif what == "open" then edit = { label = "Address:", text = "" }
   elseif what == "search" then edit = { label = "Search:", text = "" }
   elseif what == "mark" then bookmark()
-  elseif what == "print" then printPage() end
+  elseif what == "print" then printPage()
+  elseif what == "lang" then
+    russian = not russian
+    if url == HOME then navigate(HOME, "reload") else navigate(url, "reload") end
+  end
 end
 
 local function buttons(w)
@@ -652,17 +772,24 @@ local function onDraw(_, c)
     x = x + #fav[1] + 2
   end
   c:fill(1, 4, w, VIEW, " ", black, white)
+  c.raw = true
+  c.raw = true
   for y = 1, VIEW do
     local at = 1
     for _, seg in ipairs(lines[y + scroll] or {}) do
       local on = seg[2] and seg[2] == sel
       if at <= CW then
-        c:text(at, 3 + y, seg[1]:sub(1, CW - at + 1), on and white or seg[3] or seg[2] and colors.blue or black,
-          on and colors.blue or seg[4] or white)
+        local fg, bg = on and white or seg[3] or seg[2] and colors.blue or black, on and colors.blue or seg[4] or white
+        if on and seg.font then
+          fg, bg = seg[3] == white and colors.blue or white, seg[4] == white and colors.blue or white
+        end
+        c:text(at, 3 + y, seg[1]:sub(1, CW - at + 1), fg, bg)
       end
       at = at + #seg[1]
     end
   end
+  c.raw = false
+  c.raw = false
   c:fill(w, 4, 1, VIEW, "\127", colors.gray, white)
   c:text(w, 4, "\30", black, gray)
   c:text(w, 3 + VIEW, "\31", black, gray)
@@ -706,7 +833,7 @@ local function onClick(_, x, y)
   end
 end
 
-local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print" }
+local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print", t = "lang" }
 
 local function onChar(_, ch)
   if edit then edit.text = edit.text .. ch
