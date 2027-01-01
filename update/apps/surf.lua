@@ -3456,7 +3456,7 @@ local function newLogo(w, h)
   local frame = pine.newFrame(1, 1, w, h)
   frame:setBackgroundColor(colors.white)
   frame:setFoV(50)
-  frame:setCamera(-3.5, 0, 0, 0, 0, 0)
+  frame:setCamera(-2.65, 0, 0, 0, 0, 0)
   local object = frame:newObject(logoModel(), 0, 0, 0)
   return { w = w, h = h, draw = function(c, left, top, angle)
     object:setRot(0, angle, 0)
@@ -3516,7 +3516,7 @@ local function drawHome(c, w, h)
   c:fill(1, 1, w, h, " ", colors.black, colors.white)
   local ru = native()
   -- the logo frame keeps one shape, so the model fits it at any window size
-  local fh = math.max(6, math.min(7, h - 9))
+  local fh = math.max(7, math.min(9, h - 8))
   local fw = math.min(w, math.floor(fh * 20 / 7 + 0.5))
   if not logo or logo.w ~= fw or logo.h ~= fh then logo = newLogo(fw, fh) end
   c.raw = true
@@ -3565,12 +3565,12 @@ local function drawHome(c, w, h)
       if i > per * 2 or row >= h then break end
       tile(bx + col * (width + 1), row, width, 1, m, tones[(i - 1) % #tones + 1])
     end
-    y = y + math.min(2, math.ceil(#marks / per)) * 2
+    y = y + math.min(2, math.ceil(#marks / per)) * 2 - 1
   end
-  if #recent > 0 and y + 1 < h then
+  if #recent > 0 and y < h then
     heading(ru and "\205\229\228\224\226\237\232\229" or "Recent")
     for i, m in ipairs(recent) do
-      if i > 2 or y >= h then break end
+      if i > 2 or y > h then break end
       c:text(bx, y, ("\7 " .. (m.title or m.url)):sub(1, bw), colors.blue, colors.white)
       hits[#hits + 1] = { bx, bx + bw - 1, y, function() edit = nil navigate(m.url) end }
       y = y + 1
