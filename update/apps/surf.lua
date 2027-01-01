@@ -2302,7 +2302,7 @@ local function png(data)
     elseif tag == "IEND" then break end
     pos = pos + 12 + len
   end
-  if not w or lace ~= 0 or depth > 8 then return nil, "unsupported PNG" end
+  if not w or lace ~= 0 or (depth > 8 and (depth ~= 16 or kind == 3)) then return nil, "unsupported PNG" end
   if w < 1 or h < 1 or w * h > 250000 then return nil, "picture is too big" end
   local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[kind]
   if not channels then return nil, "unsupported PNG" end
@@ -2328,6 +2328,11 @@ local function png(data)
       row[i] = (row[i] + add) % 256
     end
     prev = row
+    local line = row
+    if depth == 16 then
+      line = {}
+      for i = 1, stride, 2 do line[#line + 1] = row[i] end
+    end
     for x = 0, w - 1 do
       local r, g, b, alpha = 0, 0, 0, 255
       if depth < 8 then
@@ -2336,6 +2341,7 @@ local function png(data)
         if kind == 3 then r, g, b = plte:byte(v * 3 + 1, v * 3 + 3) alpha = trns and trns:byte(v + 1) or 255
         else r = v * 255 / (2 ^ depth - 1) g, b = r, r end
       else
+        local row = line
         local i = x * channels + 1
         if kind == 2 then r, g, b = row[i], row[i + 1], row[i + 2]
         elseif kind == 6 then r, g, b, alpha = row[i], row[i + 1], row[i + 2], row[i + 3]
@@ -3826,7 +3832,12 @@ local function receive(body, kind, final, commit)
     else note = "Cannot show picture: " .. tostring(good and why or img) end
   elseif kind == "" or kind:find("text") or kind:find("html") or kind:find("xml") or kind:find("json") then
     local cp1251 = (kind .. body:sub(1, 2000):lower()):find("windows%-1251") ~= nil
-    body = decode(body:sub(1, 300000), cp1251)
+    -- addresses keep their own bytes: the text decoding would spoil Russian file names
+    body = body:sub(1, 300000):gsub("([SsHh][RrEe][CcFf][%a%-]*%s*=%s*)([\"'])(.-)%2", function(name, q, v)
+      if not v:find("[\128-\255]") then return nil end
+      return name .. q .. v:gsub("[\128-\255]", function(c) return string.format("%%%02X", c:byte()) end) .. q
+    end)
+    body = decode(body, cp1251)
     if kind:find("text/plain") or kind:find("json") then
       body = "<p>" .. body:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub("\n", "<br>")
     end
@@ -3989,33 +4000,60 @@ local function viewPicture(view)
       status = #frames > 1 and ("GIF " .. at .. "/" .. #frames .. (paused and " paused" or "") .. "  Space: pause") or "Click to close"
     end
     term.write(status:sub(1, tw))
+    if #status > tw then
+      term.setCursorPos(1, th - 1)
+      term.write(status:sub(tw + 1, tw * 2))
+    end
   end
+
+  -- ways to get the picture, tried in turn: the converter with a frame number,
+  -- the converter without it, and the file itself (for PNG, which needs no converter)
+  local step, tries, why = moving and 1 or 2, {}, nil
+  if plain then step = 3 end
 
   local function ask(n)
     local address = source
-    if not plain then
+    if step < 3 then
       local encoded = source:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)
       address = PROXY .. encoded .. "&w=" .. math.min(400, tw * 2) .. "&h=" .. math.min(300, room * 3)
-        .. "&fit=inside&we&output=png" .. (moving and "&page=" .. n or "")
+        .. "&fit=inside&we&output=png" .. (step == 1 and "&page=" .. n or "")
     end
+    if step == 3 and tries[address] then return false end
+    tries[address] = true
     asked = address
-    http.request({ url = address, binary = true, headers = { ["User-Agent"] = "Surf/1.0" } })
+    http.request({ url = address, binary = true, headers = { ["User-Agent"] = "Mozilla/5.0 (compatible; Surf/1.0)",
+      ["Accept"] = "image/png,*/*" } })
+    return true
   end
 
-  local function arrived(ok, res)
+  local function arrived(ok, res, message)
     asked = nil
-    local body = ok and res and res.readAll()
+    local body = res and res.readAll()
+    local code = res and res.getResponseCode and res.getResponseCode()
     if res then res.close() end
-    local good, img = false, nil
-    if body and #body <= 400000 then good, img = pcall(picture, body, plain and ext or "png") end
-    if good and img then
+    local good, img, problem = false, nil, nil
+    if ok and body and #body <= 400000 then
+      local kind = plain and ext or "png"
+      good, img, problem = pcall(picture, body, kind)
+      if not good then problem, img = img, nil end
+    end
+    if img then
       local frame = F.frame(img, tw, room)
       -- the first answer replaces the small copy that was shown while waiting
       if note_ then frames, note_ = { frame }, nil else frames[#frames + 1] = frame end
-      if moving and #frames < 24 then ask(#frames) end
+      if step == 1 and #frames < 24 then ask(#frames) end
       if #frames == 2 then timer = os.startTimer(0.15) end
-    elseif note_ then  -- no large copy: keep the small one, if there is one
-      note_ = frames[1] and "Click to close" or "Cannot open this picture"
+    elseif note_ then
+      -- the converter explains itself in a short JSON text
+      why = (not ok and body and body:match('"message"%s*:%s*"([^"]*)"'))
+        or (not ok and ((code and "HTTP " .. code) or tostring(message)))
+        or (body and #body > 400000 and "file is too big") or tostring(problem or "empty answer")
+      while step < 3 do
+        step = step + 1
+        if ask(0) then draw() return end
+      end
+      -- every way failed: keep the small copy, if there is one
+      note_ = frames[1] and "Click to close" or "Cannot open: " .. why
     end
     draw()
   end
@@ -4028,7 +4066,7 @@ local function viewPicture(view)
     local e = { os.pullEventRaw() }
     local kind = e[1]
     if (kind == "http_success" or kind == "http_failure") and asked and e[2] == asked then
-      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4]) end
+      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4], e[3]) end
     elseif kind == "timer" and timer and e[2] == timer then
       if not paused then at = at % #frames + 1 draw() end
       timer = os.startTimer(0.15)
