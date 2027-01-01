@@ -3121,12 +3121,24 @@ function F.run(args)
     .. [==[
 print(table.concat(args, " "))
 print()
-write(ask .. " (y/n) ")
+print(ask)
+print()
+local _, row = term.getCursorPos()
+term.write("[ Y / Enter ]   [ N ]")
+print()
+-- a key, either keyboard layout, or a click on a button
 while true do
-  local _, ch = os.pullEvent("char")
-  ch = ch:lower()
-  if ch == "n" then return end
-  if ch == "y" then break end
+  local ev, a, x, y = os.pullEvent()
+  if ev == "char" then
+    a = a:lower()
+    if a == "n" or a == "\242" or a == "\210" then return end
+    if a == "y" or a == "\237" or a == "\205" then break end
+  elseif ev == "key" and (a == keys.enter or a == keys.numPadEnter) then
+    break
+  elseif ev == "mouse_click" and y == row then
+    if x <= 13 then break end
+    if x >= 17 and x <= 21 then return end
+  end
 end
 print("y")
 shell.run(table.unpack(args))
@@ -4057,6 +4069,7 @@ end
 
 -- rebuild the page, also after the window is resized
 local function layout()
+  state.msel = nil
   if page.image then
     theme, themed, PAL = nil, false, nil
     lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
@@ -4716,6 +4729,47 @@ local function drawHome(c, w, h)
   end
 end
 
+-- the selected columns of a page row, or nil
+function F.span(n)
+  local s = state.msel
+  if not s then return end
+  local a, b = s[1], s[2]
+  if a.row > b.row or (a.row == b.row and a.col > b.col) then a, b = b, a end
+  if n < a.row or n > b.row then return end
+  return n == a.row and a.col or 1, n == b.row and b.col or 1000
+end
+
+-- the parts of row n that fall inside the selection
+function F.picked(n, each)
+  local from, to = F.span(n)
+  if not from then return end
+  local at = 0
+  for _, seg in ipairs(lines[n] or {}) do
+    local a, b = math.max(from - at, 1), math.min(to - at, #seg[1])
+    if a <= b then each(seg, at + a, a, b) end
+    at = at + #seg[1]
+  end
+end
+
+function F.selected()
+  if not state.msel then return end
+  local out = {}
+  for n = 1, #lines do
+    if F.span(n) then
+      local parts, picture = {}, false
+      F.picked(n, function(seg, _, a, b)
+        if seg.plain then parts[#parts + 1] = seg.plain
+        elseif seg.img or seg.font then picture = true
+        else parts[#parts + 1] = latin(seg[1]:sub(a, b)) end
+      end)
+      local row = table.concat(parts):gsub("%s+$", "")
+      if row ~= "" or not picture then out[#out + 1] = row end
+    end
+  end
+  local text = table.concat(out, "\n")
+  if text ~= "" then return text end
+end
+
 local function onDraw(_, c)
   local w, h = c:width(), c:height()
   -- the system blink timer redraws the window while something is being typed
@@ -4754,6 +4808,13 @@ local function onDraw(_, c)
       end
       at = at + #seg[1]
     end
+  end
+  for y = 1, VIEW do
+    F.picked(y + scroll, function(seg, col, a, b)
+      if (seg.font or not seg.img) and col <= CW then
+        c:text(col, 1 + y, seg[1]:sub(a, math.min(b, a + CW - col)), white, colors.blue)
+      end
+    end)
   end
   c.raw = false
   c.raw = false
@@ -4819,7 +4880,7 @@ end
 
 local function onClick(_, x, y)
   local w = CW + 1
-  state.pageAll = nil
+  state.pageAll, state.msel = nil, nil
   F.commit()
   if y == 1 then
     for _, hit in ipairs(barHits) do
@@ -4860,6 +4921,9 @@ local function onClick(_, x, y)
       end
       at = at + #seg[1]
     end
+    -- plain text or empty space: a drag from here selects
+    state.mark = { row = row + scroll, col = x }
+    wm.textSelect = surfWin
   end
 end
 
@@ -4930,11 +4994,12 @@ state.menuAction = function(what) edit = nil act(what) end
 state.shortcut = function(key, copy)
   if key == keys.a then
     if edit then edit.all = true
-    else state.pageAll, note = true, "Page selected, Ctrl+C copies it" end
+    else state.msel, state.pageAll, note = nil, true, "Page selected, Ctrl+C copies it" end
   elseif key == keys.c or key == keys.x then
     local text
     if edit then
       if not (edit.field and edit.field.kind == "password") then text = edit.text end
+    elseif state.msel then text = F.selected()
     elseif state.pageAll then
       local out = {}
       for _, row in ipairs(lines) do
@@ -4965,6 +5030,24 @@ end
 function F.replace()
   if edit and edit.all then edit.text, edit.all = "", nil end
 end
+-- Copy, Cut, Paste and Select All from the system's Edit menu
+state.clip = function(what, clip)
+  local function copy(t) clip.setClipboardText(t) end
+  if what == "copy" then state.shortcut(keys.c, copy)
+  elseif what == "cut" then state.shortcut(keys.x, copy)
+  elseif what == "selectall" then state.shortcut(keys.a, copy)
+  elseif what == "paste" then
+    local t = clip.getClipboardText()
+    if t then F.paste(t) end
+  end
+end
+
+function F.paste(text)
+  if not edit then edit = { label = url == HOME and "Search:" or "Address:", text = "" } end
+  F.replace()
+  edit.text = edit.text .. (text:gsub("[\r\n]", ""))
+end
+
 state.can = function() return #back > 0, #fwd > 0, (pending or audio) ~= nil end
 
 return function()
@@ -4974,7 +5057,13 @@ return function()
   local win = wm.createWindow({ kind = "surf", title = "Surf", x = 1, y = 2,
     w = w, h = h, minW = 26, minH = 10, state = state,
     onDraw = onDraw, onClick = onClick, onKey = onKey, onChar = onChar,
-    onPaste = function(_, text) if url == HOME and not edit then edit = { label = "Search:", text = "" } end if edit then if edit.all then edit.text, edit.all = "", nil end edit.text = edit.text .. text:gsub("[\r\n]", "") end end,
+    onPaste = function(_, text) F.paste(text) end,
+    onDrag = function(_, x, y)
+      if not state.mark or url == HOME then return end
+      if y < 2 then move(-1) elseif y > 1 + VIEW then move(1) end
+      local row = math.max(1, math.min(y - 1, VIEW)) + scroll
+      state.msel = { state.mark, { row = row, col = math.max(1, math.min(x, CW)) } }
+    end,
     onScroll = function(_, dir) if url ~= HOME then move(dir * 3) end end,
     onTimer = function() state.timer = nil return url == HOME end,
     onAudioEmpty = function() feed() return true end,
