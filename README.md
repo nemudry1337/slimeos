@@ -1,6 +1,6 @@
 # SlimeOS
 
-Version **Release 3.0** · 2026-12-31 · build 162
+Version **Release 3.0** · 2026-12-31 · build 178
 
 ## What's New in Release 3.0
 - **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Slime menu.
@@ -22,3 +22,12 @@ Version **Release 3.0** · 2026-12-31 · build 162
 - To update from any earlier version via terminal:
   `wget run https://raw.githubusercontent.com/nemudry1337/slimeos/main/update/Updater`
 - Requires a color computer or color terminal. Monochrome mode is no longer available.
+
+---
+
+## Модификация build 178: окна для `.lua` программ
+
+- Любая `.lua` программа запускается в отдельном окне и может работать в фоне после сворачивания.
+- В меню приложений справа вверху (`... v`) у каждой строки окна есть кнопки `[-]` / `[+]` (свернуть / развернуть) и `[X]` (закрыть).
+- Закрытие окна завершает программу; ошибки запуска и выполнения показываются прямо в окне программы.
+- В `update/System` добавлен модуль `.slimeos/lib/proc.lua` и обновлён `SlimeOS.lua`; `update/manifest` и встроенные пакеты обоих установщиков синхронизированы.
