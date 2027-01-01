@@ -27,7 +27,7 @@ end
 function bootUI.chime()
 local lv = readSoundLevel()
 if lv <= 0 then return end
--- soft F# major chord with a long fade, in the spirit of classic Mac start-up sounds
+-- soft F# major chord with a long fade, in the spirit of classic computer start-up sounds
 local buf
 for _, name in ipairs(peripheral.getNames()) do
 local ok, ptype = pcall(peripheral.getType, name)

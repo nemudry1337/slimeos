@@ -3,12 +3,12 @@
 Version **Release 3.0** · 2026-12-31 · build 162
 
 ## What's New in Release 3.0
-- **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Apple menu.
-- **Mac OS 9.0 Platinum UI**: redesigned windows, active/inactive title bars, drop shadows, top menu bar, Start/Slime menu, selection highlights, and desktop icon outlines.
-- **Boot Screen & Startup Chime**: colored SlimeOS 3.0 splash screen with a square Minecraft Slime logo, progress bar, extension badges, and Mac OS 9.0 startup chord.
+- **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Slime menu.
+- **New interface**: redesigned windows, active/inactive title bars, drop shadows, top menu bar, Start/Slime menu, selection highlights, and desktop icon outlines.
+- **Boot Screen & Startup Chime**: colored SlimeOS 3.0 splash screen with a square Minecraft Slime logo, progress bar, extension badges, and startup chord.
 - **Slime Paint 2.0**: full 16-color palette (FG/BG), colored readable tools, and 1-page scaled printing via `Imagewriter`.
 - **Minecraft Clock**: rotating Minecraft-style Day/Night dial with Sun/Moon/twilight sky, digital readout, and 12H/24H toggle.
-- **Devices & Calculator**: redesigned Platinum interfaces with pixel-art driver icons in Devices and color-coded keys + keyboard input in Calculator.
+- **Devices & Calculator**: redesigned interfaces with pixel-art driver icons in Devices and color-coded keys + keyboard input in Calculator.
 - **Control Panel & Wallpapers**: 8 procedural wallpapers (`Hills`, `Night City`, `Slime`, `Solid color`, `Ocean`, `Sunset`, `Forest`, `Slimes`).
 - **Performance & VFS**: O(1) `blit` color lookup, zero-allocation window canvas, faster boot & kernel loop, and precomputed VFS protection checks.
 - **Standalone Games**: `Snake.lua` (with chiptune music, SFX, turn queue, and custom icon), `Frogger.lua`, and `Tetris.lua` for separate floppy disks.
