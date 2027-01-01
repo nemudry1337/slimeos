@@ -6,7 +6,7 @@ local function lib(name)
 end
 local completion, strings, dfpwm, nft = lib("cc.completion"), lib("cc.strings"), lib("cc.audio.dfpwm"), lib("cc.image.nft")
 local SEARCH, STORE, HOME = "http://frogfind.com/?q=", ".surf.tbl", "surf:home"
-local FAVS = { { "FrogFind", "http://frogfind.com/" } }
+local FAVS = {}
 local url, title, lines, links = HOME, "Surf", {}, {}
 local back, fwd, typed, marks = {}, {}, {}, {}
 local scroll, sel, CW, VIEW = 0, 0, 40, 10
@@ -486,8 +486,7 @@ local function homePage()
     saved = saved .. '<p><a href="' .. m.url .. '">' .. m.title:gsub("&", "&amp;"):gsub("<", "&lt;") .. "</a></p>"
   end
   if saved ~= "" then saved = "<h2>Bookmarks</h2>" .. saved end
-  return [[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click Address to type an address or search words.</p>
-    <p><a href="http://frogfind.com/">FrogFind search</a></p>
+  return [[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click Address to type, or open the Surf menu at the top of the screen.</p>
     <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print, T translit.</p>]] .. saved
 end
 
@@ -720,26 +719,6 @@ local function act(what)
   end
 end
 
-local function buttons(w)
-  local wide = w >= 40
-  local list = {
-    { wide and "\17Back" or "\17", "back", #back > 0 },
-    { wide and "Fwd\16" or "\16", "fwd", #fwd > 0 },
-    { (pending or audio) and (wide and "Stop" or "x") or (wide and "Reload" or "R"), "reload", true },
-    { wide and "Home" or "H", "home", true },
-    { wide and "Search" or "S", "search", true },
-  }
-  local x = 2
-  for _, btn in ipairs(list) do
-    btn.x = x
-    x = x + #btn[1] + (wide and 2 or 1)
-  end
-  for _, fav in ipairs(FAVS) do
-    if x + #fav[1] <= w - 2 then list[#list + 1] = { fav[1], "fav", true, x = x, url = fav[2] } end
-  end
-  return list
-end
-
 local function move(n)
   scroll = math.max(0, math.min(scroll + n, #lines - VIEW))
 end
@@ -750,26 +729,23 @@ local function onDraw(_, c)
     CW = w - 1
     if page then layout() fetch() end
   end
-  VIEW = math.max(1, h - 3)
+  VIEW = math.max(1, h - 1)
   move(0)
   local gray, white, black = colors.lightGray, colors.white, colors.black
-  c:fill(1, 1, w, 2, " ", black, gray)
-  for _, btn in ipairs(buttons(w)) do
-    c:text(btn.x, 1, btn[1], btn.url and colors.blue or btn[3] and black or colors.gray, gray)
-  end
-  c:text(w - 2, 1, pending and " * " or " S ", white, colors.blue)
+  c:fill(1, 1, w, 1, " ", black, gray)
   local label = edit and edit.label or "Address:"
-  c:text(1, 2, label, black, gray)
-  local room = math.max(1, w - #label - 1)
-  c:fill(#label + 2, 2, room, 1, " ", black, white)
+  c:text(1, 1, label, black, gray)
+  local room = math.max(1, w - #label - (pending and 4 or 1))
+  c:fill(#label + 2, 1, room, 1, " ", black, white)
   if edit then
     local shown = (edit.text .. "_"):sub(-room)
-    c:text(#label + 2, 2, shown, black, white)
-    c:text(#label + 2 + #shown, 2, suggestion():sub(1, math.max(0, room - #shown)), gray, white)
+    c:text(#label + 2, 1, shown, black, white)
+    c:text(#label + 2 + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), gray, white)
   else
-    c:text(#label + 2, 2, url:sub(1, room), black, white)
+    c:text(#label + 2, 1, (note or sel > 0 and links[sel] or url):sub(1, room), black, white)
   end
-  c:fill(1, 3, w, VIEW, " ", black, white)
+  if pending then c:text(w - 2, 1, " * ", white, colors.blue) end
+  c:fill(1, 2, w, VIEW, " ", black, white)
   c.raw = true
   c.raw = true
   for y = 1, VIEW do
@@ -781,40 +757,31 @@ local function onDraw(_, c)
         if on and seg.font then
           fg, bg = seg[3] == white and colors.blue or white, seg[4] == white and colors.blue or white
         end
-        c:text(at, 2 + y, seg[1]:sub(1, CW - at + 1), fg, bg)
+        c:text(at, 1 + y, seg[1]:sub(1, CW - at + 1), fg, bg)
       end
       at = at + #seg[1]
     end
   end
   c.raw = false
   c.raw = false
-  c:fill(w, 3, 1, VIEW, "\127", colors.gray, white)
-  c:text(w, 3, "\30", black, gray)
-  c:text(w, 2 + VIEW, "\31", black, gray)
+  c:fill(w, 2, 1, VIEW, "\127", colors.gray, white)
+  c:text(w, 2, "\30", black, gray)
+  c:text(w, 1 + VIEW, "\31", black, gray)
   local max = math.max(0, #lines - VIEW)
   if max > 0 and VIEW > 2 then
-    c:text(w, 4 + math.floor(scroll / max * (VIEW - 3) + 0.5), " ", black, colors.blue)
+    c:text(w, 3 + math.floor(scroll / max * (VIEW - 3) + 0.5), " ", black, colors.blue)
   end
-  c:fill(1, h, w, 1, " ", black, gray)
-  c:text(2, h, (note or sel > 0 and links[sel] or "Done"):sub(1, w - 2), black, gray)
 end
 
 local function onClick(_, x, y)
   local w = CW + 1
-  if y == 2 then
+  if y == 1 then
     if not edit then act("open") end
     return
   end
   edit = nil
-  if y == 1 then
-    for _, btn in ipairs(buttons(w)) do
-      if x >= btn.x and x < btn.x + #btn[1] then
-        if btn.url then navigate(btn.url) else act(btn[2]) end
-        return
-      end
-    end
-  elseif y <= 2 + VIEW then
-    local row = y - 2
+  if y <= 1 + VIEW then
+    local row = y - 1
     if x == w then
       if row == 1 then move(-1) elseif row == VIEW then move(1)
       else move(row <= VIEW / 2 and -VIEW or VIEW) end
@@ -868,6 +835,9 @@ local function onKey(_, key)
   else return false end
   return true
 end
+
+state.menuAction = function(what) edit = nil act(what) end
+state.can = function() return #back > 0, #fwd > 0, (pending or audio) ~= nil end
 
 return function()
   if wm.focus("surf") then return end
