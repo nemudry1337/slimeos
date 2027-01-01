@@ -2302,7 +2302,7 @@ local function png(data)
     elseif tag == "IEND" then break end
     pos = pos + 12 + len
   end
-  if not w or lace ~= 0 or depth > 8 then return nil, "unsupported PNG" end
+  if not w or lace ~= 0 or (depth > 8 and (depth ~= 16 or kind == 3)) then return nil, "unsupported PNG" end
   if w < 1 or h < 1 or w * h > 250000 then return nil, "picture is too big" end
   local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[kind]
   if not channels then return nil, "unsupported PNG" end
@@ -2328,6 +2328,11 @@ local function png(data)
       row[i] = (row[i] + add) % 256
     end
     prev = row
+    local line = row
+    if depth == 16 then
+      line = {}
+      for i = 1, stride, 2 do line[#line + 1] = row[i] end
+    end
     for x = 0, w - 1 do
       local r, g, b, alpha = 0, 0, 0, 255
       if depth < 8 then
@@ -2336,6 +2341,7 @@ local function png(data)
         if kind == 3 then r, g, b = plte:byte(v * 3 + 1, v * 3 + 3) alpha = trns and trns:byte(v + 1) or 255
         else r = v * 255 / (2 ^ depth - 1) g, b = r, r end
       else
+        local row = line
         local i = x * channels + 1
         if kind == 2 then r, g, b = row[i], row[i + 1], row[i + 2]
         elseif kind == 6 then r, g, b, alpha = row[i], row[i + 1], row[i + 2], row[i + 3]
@@ -2666,6 +2672,392 @@ function F.original(address)
   if address:sub(1, #PROXY) ~= PROXY then return address end
   local inner = address:sub(#PROXY + 1):match("^[^&]*")
   return (inner:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- JPEG and GIF are read by Surf itself, so a picture opens even when the converter fails
+do
+  local floor = math.floor
+  local function be(s, i) local a, b = s:byte(i, i + 1) return a * 256 + b end
+  local function clamp(v) return v < 0 and 0 or v > 255 and 255 or floor(v + 0.5) end
+
+  local ZIG = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,
+    7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63 }
+  local COS = {}
+  for x = 0, 7 do
+    for u = 0, 7 do COS[x * 8 + u] = (u == 0 and math.sqrt(0.5) or 1) * math.cos((2 * x + 1) * u * math.pi / 16) / 2 end
+  end
+
+  local function idct(block, out, stride, at)
+    local mid = {}
+    for v = 0, 7 do
+      for x = 0, 7 do
+        local s = 0
+        for u = 0, 7 do
+          local c = block[v * 8 + u]
+          if c then s = s + c * COS[x * 8 + u] end
+        end
+        mid[v * 8 + x] = s
+      end
+    end
+    for y = 0, 7 do
+      for x = 0, 7 do
+        local s = 128
+        for v = 0, 7 do s = s + mid[v * 8 + x] * COS[y * 8 + v] end
+        out[at + y * stride + x] = clamp(s)
+      end
+    end
+  end
+
+  -- Small baseline pictures are decoded fully. Large and progressive ones are decoded
+  -- from the average of every 8x8 block: an eighth of the size, plenty for this screen.
+  function F.jpeg(data)
+    local pos, size = 3, #data
+    local quant, dcT, acT, frame, progressive, restart, full, n = {}, {}, {}, nil, false, 0, false, 1
+    local scans = 0
+
+    local function scan(comps, ss, ah, al)
+      local bits, have = 0, 0
+      local function bit()
+        if have == 0 then
+          local b = data:byte(pos) or 0
+          if b == 255 then
+            local after = data:byte(pos + 1)
+            if after == 0 then pos = pos + 2 else b = 0 end  -- a marker: feed zeroes
+          else pos = pos + 1 end
+          bits, have = b, 8
+        end
+        have = have - 1
+        return floor(bits / 2 ^ have) % 2
+      end
+      local function receive(len)
+        local v = 0
+        for _ = 1, len do v = v * 2 + bit() end
+        return v
+      end
+      local function extend(v, len)
+        if len > 0 and v < 2 ^ (len - 1) then return v - 2 ^ len + 1 end
+        return v
+      end
+      local function decode(t)
+        local code, first, index = 0, 0, 0
+        for len = 1, 16 do
+          code = code + bit()
+          local count = t.count[len]
+          if code - first < count then return t.values[index + code - first + 1] end
+          index, first, code = index + count, (first + count) * 2, code * 2
+        end
+        error("broken JPEG", 0)
+      end
+
+      local function block(c, bx, by)
+        local t = decode(dcT[c.dc])
+        c.pred = c.pred + extend(receive(t), t)
+        local q = quant[c.q]
+        local dc = c.pred * 2 ^ al * q[1]
+        local coef = full and { [0] = dc } or nil
+        if not progressive then
+          local k = 1
+          while k < 64 do
+            local rs = decode(acT[c.ac])
+            local run, len = floor(rs / 16), rs % 16
+            if len == 0 then
+              if run ~= 15 then break end
+              k = k + 16
+            else
+              k = k + run
+              local v = extend(receive(len), len)
+              if coef and k < 64 then coef[ZIG[k + 1]] = v * q[k + 1] end
+              k = k + 1
+            end
+          end
+        end
+        if bx < c.bw and by < c.bh then
+          local stride = c.bw * n
+          if full then idct(coef, c.plane, stride, by * 8 * stride + bx * 8)
+          else c.plane[by * stride + bx] = clamp(128 + dc / 8) end
+        end
+      end
+
+      local done = 0
+      local function step()
+        done = done + 1
+        if restart > 0 and done > 1 and (done - 1) % restart == 0 then
+          -- skip to just after the restart marker
+          local a = data:find("\255[\208-\215]", pos)
+          if a then pos = a + 2 end
+          have = 0
+          for _, c in ipairs(comps) do c.pred = 0 end
+        end
+        if done % 200 == 0 then pause() end
+      end
+      for _, c in ipairs(comps) do c.pred = 0 end
+      if #comps == 1 then
+        local c = comps[1]
+        for by = 0, c.sh - 1 do
+          for bx = 0, c.sw - 1 do step() block(c, bx, by) end
+        end
+      else
+        for my = 0, frame.my - 1 do
+          for mx = 0, frame.mx - 1 do
+            step()
+            for _, c in ipairs(comps) do
+              for v = 0, c.v - 1 do
+                for h = 0, c.h - 1 do block(c, mx * c.h + h, my * c.v + v) end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    while pos < size do
+      if data:byte(pos) ~= 255 then
+        pos = pos + 1
+      else
+        local m = data:byte(pos + 1)
+        if not m or m == 217 then break end
+        if m == 255 then pos = pos + 1
+        elseif m == 0 or m == 1 or (m >= 208 and m <= 216) then pos = pos + 2
+        else
+          local len = be(data, pos + 2)
+          local at, stop = pos + 4, pos + 2 + len
+          if m == 219 then  -- quantization tables
+            while at < stop do
+              local info = data:byte(at)
+              local wide = info >= 16
+              at = at + 1
+              local q = {}
+              for i = 1, 64 do
+                if wide then q[i] = be(data, at) at = at + 2 else q[i] = data:byte(at) at = at + 1 end
+              end
+              quant[info % 16] = q
+            end
+          elseif m == 196 then  -- Huffman tables
+            while at < stop do
+              local info = data:byte(at)
+              at = at + 1
+              local t, total = { count = {}, values = {} }, 0
+              for i = 1, 16 do t.count[i] = data:byte(at + i - 1) total = total + t.count[i] end
+              at = at + 16
+              for i = 1, total do t.values[i] = data:byte(at + i - 1) end
+              at = at + total
+              if info >= 16 then acT[info % 16] = t else dcT[info % 16] = t end
+            end
+          elseif m == 221 then restart = be(data, at)
+          elseif m >= 192 and m <= 194 then  -- the picture itself
+            progressive = m == 194
+            local h, w = be(data, at + 1), be(data, at + 3)
+            if w < 1 or h < 1 or w * h > 4000000 then return nil, "picture is too big" end
+            frame = { w = w, h = h, comps = {}, hmax = 1, vmax = 1 }
+            for i = 1, data:byte(at + 5) do
+              local p = at + 6 + (i - 1) * 3
+              local s = data:byte(p + 1)
+              local c = { id = data:byte(p), h = floor(s / 16), v = s % 16, q = data:byte(p + 2) }
+              frame.comps[i] = c
+              frame.hmax, frame.vmax = math.max(frame.hmax, c.h), math.max(frame.vmax, c.v)
+            end
+            full = not progressive and w * h <= 90000
+            n = full and 8 or 1
+            frame.mx, frame.my = math.ceil(w / (8 * frame.hmax)), math.ceil(h / (8 * frame.vmax))
+            for _, c in ipairs(frame.comps) do
+              c.bw, c.bh, c.plane = frame.mx * c.h, frame.my * c.v, {}
+              c.sw = math.ceil(math.ceil(w * c.h / frame.hmax) / 8)
+              c.sh = math.ceil(math.ceil(h * c.v / frame.vmax) / 8)
+            end
+          elseif m >= 195 and m <= 207 and m ~= 196 and m ~= 200 and m ~= 204 then
+            return nil, "unsupported JPEG"
+          elseif m == 218 then  -- a scan: entropy coded data follows the header
+            if not frame then return nil, "broken JPEG" end
+            local comps = {}
+            for i = 1, data:byte(at) do
+              local id, tables = data:byte(at + i * 2 - 1), data:byte(at + i * 2)
+              for _, c in ipairs(frame.comps) do
+                if c.id == id then c.dc, c.ac = floor(tables / 16), tables % 16 comps[#comps + 1] = c end
+              end
+            end
+            local p = at + 1 + #comps * 2
+            local ss, a = data:byte(p), data:byte(p + 2)
+            pos = stop
+            -- of a progressive picture only the first DC scans are needed
+            if not progressive or (ss == 0 and a < 16) then
+              scan(comps, ss, floor(a / 16), a % 16)
+              scans = scans + 1
+            end
+            local b = data:find("\255[^%z\208-\215\255]", pos)
+            stop = b or size + 1
+          end
+          pos = stop
+        end
+      end
+    end
+    if not frame or scans == 0 then return nil, "broken JPEG" end
+
+    local w = full and frame.w or math.ceil(frame.w / 8)
+    local h = full and frame.h or math.ceil(frame.h / 8)
+    local out, c1, c2, c3 = {}, frame.comps[1], frame.comps[2], frame.comps[3]
+    local function sample(c, x, y)
+      return c.plane[floor(y * c.v / frame.vmax) * c.bw * n + floor(x * c.h / frame.hmax)] or 128
+    end
+    for y = 0, h - 1 do
+      for x = 0, w - 1 do
+        local l = sample(c1, x, y)
+        local r, g, b = l, l, l
+        if c2 and c3 then
+          local cb, cr = sample(c2, x, y) - 128, sample(c3, x, y) - 128
+          r, g, b = clamp(l + 1.402 * cr), clamp(l - 0.344136 * cb - 0.714136 * cr), clamp(l + 1.772 * cb)
+        end
+        out[#out + 1] = r * 65536 + g * 256 + b
+      end
+      if y % 32 == 31 then pause() end
+    end
+    return { w = w, h = h, pixels = out, rgb = true }
+  end
+
+  -- calls each(picture) for every frame; the picture is scaled to fit maxW x maxH
+  function F.gif(data, maxW, maxH, each, maxFrames)
+    local function le(i) local a, b = data:byte(i, i + 1) return a + b * 256 end
+    local w, h = le(7), le(9)
+    if w < 1 or h < 1 or w * h > 500000 then return nil, "picture is too big" end
+    local scale = math.max(1, w / maxW, h / maxH)
+    local ow, oh = math.max(1, floor(w / scale)), math.max(1, floor(h / scale))
+    local function palette(at, count)
+      local t = {}
+      for i = 0, count - 1 do
+        local r, g, b = data:byte(at + i * 3, at + i * 3 + 2)
+        t[i] = (r or 0) * 65536 + (g or 0) * 256 + (b or 0)
+      end
+      return t, at + count * 3
+    end
+    local pos, flags, global = 14, data:byte(11), nil
+    if flags >= 128 then global, pos = palette(pos, 2 ^ (flags % 8 + 1)) end
+    local function blocks()
+      local parts = {}
+      while true do
+        local len = data:byte(pos) or 0
+        pos = pos + 1
+        if len == 0 then return table.concat(parts) end
+        parts[#parts + 1] = data:sub(pos, pos + len - 1)
+        pos = pos + len
+      end
+    end
+    local canvas, frames, clear, dispose = {}, 0, nil, 0
+    while pos <= #data and frames < maxFrames do
+      local kind = data:byte(pos)
+      pos = pos + 1
+      if kind == 33 then  -- extension
+        local label = data:byte(pos)
+        pos = pos + 1
+        local body = blocks()
+        if label == 249 and #body >= 4 then
+          local f = body:byte(1)
+          dispose = floor(f / 4) % 8
+          clear = f % 2 == 1 and body:byte(4) or nil
+        end
+      elseif kind == 44 then  -- image
+        local left, top, fw, fh, f = le(pos), le(pos + 2), le(pos + 4), le(pos + 6), data:byte(pos + 8)
+        pos = pos + 9
+        local colours = global
+        if f >= 128 then colours, pos = palette(pos, 2 ^ (f % 8 + 1)) end
+        if not colours or fw * fh > 500000 then break end
+        local rows = {}
+        if f % 128 >= 64 then  -- interlaced
+          for _, pass in ipairs({ { 0, 8 }, { 4, 8 }, { 2, 4 }, { 1, 2 } }) do
+            for y = pass[1], fh - 1, pass[2] do rows[#rows + 1] = y end
+          end
+        end
+        local minimum = data:byte(pos)
+        pos = pos + 1
+        local stream = blocks()
+        local reset = 2 ^ minimum
+        local finish, width, limit, free = reset + 1, minimum + 1, reset * 2, reset + 2
+        local prefix, suffix, head = {}, {}, {}
+        for i = 0, reset - 1 do suffix[i], head[i] = i, i end
+        local acc, have, at, count, prev, total = 0, 0, 1, 0, nil, fw * fh
+        local stack = {}
+        local saved = dispose == 3 and {} or nil
+        while count < total do
+          while have < width do
+            local byte = stream:byte(at)
+            if not byte then break end
+            acc, have, at = acc + byte * 2 ^ have, have + 8, at + 1
+          end
+          if have < width then break end
+          local code = acc % limit
+          acc, have = floor(acc / limit), have - width
+          if code == reset then
+            width, limit, free, prev = minimum + 1, reset * 2, reset + 2, nil
+          elseif code == finish then break
+          else
+            local cur, depth = code, 0
+            if prev and code >= free then  -- the code being defined right now
+              stack[1], depth, cur = head[prev], 1, prev
+            end
+            while cur >= reset do
+              depth = depth + 1
+              stack[depth] = suffix[cur] or 0
+              cur = prefix[cur] or 0
+            end
+            depth = depth + 1
+            stack[depth] = cur
+            if prev and free < 4096 then
+              prefix[free], suffix[free], head[free] = prev, cur, head[prev]
+              free = free + 1
+              if free == limit and width < 12 then width, limit = width + 1, limit * 2 end
+            end
+            prev = code
+            for i = depth, 1, -1 do
+              if count >= total then break end
+              local x, y = left + count % fw, floor(count / fw)
+              y = top + (rows[y + 1] or y)
+              if stack[i] ~= clear and x < w and y < h then
+                local p = y * w + x
+                if saved then saved[p] = canvas[p] or false end
+                canvas[p] = colours[stack[i]]
+              end
+              count = count + 1
+              if count % 20000 == 0 then pause() end
+            end
+          end
+        end
+        local out = {}
+        for y = 0, oh - 1 do
+          local line = floor((y + 0.5) * h / oh) * w
+          for x = 0, ow - 1 do out[y * ow + x + 1] = canvas[line + floor((x + 0.5) * w / ow)] or 16777215 end
+        end
+        frames = frames + 1
+        each({ w = ow, h = oh, pixels = out, rgb = true })
+        if dispose == 2 then
+          for y = top, math.min(h, top + fh) - 1 do
+            for x = left, math.min(w, left + fw) - 1 do canvas[y * w + x] = nil end
+          end
+        elseif saved then
+          for p, v in pairs(saved) do canvas[p] = v or nil end
+        end
+        clear, dispose = nil, 0
+        pause()
+      else break end
+    end
+    if frames == 0 then return nil, "broken GIF" end
+    return frames
+  end
+
+  -- the format is told by the first bytes, whatever the address says
+  local plain = picture
+  picture = function(data, ext)
+    if ext ~= "nft" and ext ~= "nfp" then
+      if data:sub(1, 2) == "\255\216" then return F.jpeg(data) end
+      if data:sub(1, 4) == "GIF8" then
+        local first
+        local ok, why = F.gif(data, 200, 150, function(img) first = img end, 1)
+        if ok then return first end
+        return nil, why
+      end
+      if data:sub(1, 4) == "RIFF" then return nil, "WebP is not supported" end
+      if data:sub(1, 200):find("^%s*<") then return nil, "the site sent a web page, not a picture" end
+    end
+    return plain(data, ext)
+  end
 end
 
 -- "wget run ..." and similar commands in the page text become links
@@ -3723,19 +4115,26 @@ end
 
 -- a failed picture is remembered as false, so it is not asked for again
 local function pictureArrived(ok, res)
-  local address = loading
-  loading = nil
+  local address = F.key or loading
+  local direct = F.key ~= nil
+  loading, F.key = nil, nil
   local img = false
   if res then
     local body = ok and res.readAll()
     res.close()
     if sheets[address] then
       img = body and { css = body:sub(1, 60000) } or false
-    elseif body and #body <= 400000 then
+    elseif body and #body <= (direct and 600000 or 400000) then
       local kind = address:sub(1, #PROXY) == PROXY and "png" or extension(address)
+      if direct then kind = extension(F.original(address)) end
       local good, decoded = pcall(picture, body, kind)
       img = good and decoded or false
     end
+  end
+  if not img and not direct and address:sub(1, #PROXY) == PROXY then
+    F.key, loading = address, F.original(address)
+    http.request({ url = loading, binary = true, headers = { ["User-Agent"] = "Mozilla/5.0 (compatible; Surf/1.0)" } })
+    return
   end
   images[address] = img
   if img and page and not page.image then layout() end
@@ -3826,7 +4225,12 @@ local function receive(body, kind, final, commit)
     else note = "Cannot show picture: " .. tostring(good and why or img) end
   elseif kind == "" or kind:find("text") or kind:find("html") or kind:find("xml") or kind:find("json") then
     local cp1251 = (kind .. body:sub(1, 2000):lower()):find("windows%-1251") ~= nil
-    body = decode(body:sub(1, 300000), cp1251)
+    -- addresses keep their own bytes: the text decoding would spoil Russian file names
+    body = body:sub(1, 300000):gsub("([SsHh][RrEe][CcFf][%a%-]*%s*=%s*)([\"'])(.-)%2", function(name, q, v)
+      if not v:find("[\128-\255]") then return nil end
+      return name .. q .. v:gsub("[\128-\255]", function(c) return string.format("%%%02X", c:byte()) end) .. q
+    end)
+    body = decode(body, cp1251)
     if kind:find("text/plain") or kind:find("json") then
       body = "<p>" .. body:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub("\n", "<br>")
     end
@@ -3989,33 +4393,74 @@ local function viewPicture(view)
       status = #frames > 1 and ("GIF " .. at .. "/" .. #frames .. (paused and " paused" or "") .. "  Space: pause") or "Click to close"
     end
     term.write(status:sub(1, tw))
+    if #status > tw then
+      term.setCursorPos(1, th - 1)
+      term.write(status:sub(tw + 1, tw * 2))
+    end
   end
+
+  -- ways to get the picture, tried in turn. PNG, JPEG and GIF are first taken straight
+  -- from the site (a GIF comes whole); the converter is for the rest and for failures
+  local own = plain or ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "gif" or not CONVERT[ext or ""]
+  local ways = plain and { "file" } or own and { "file", "frames", "still" }
+    or (moving and { "frames", "still", "file" } or { "still", "file" })
+  local way, why = 1, {}
 
   local function ask(n)
     local address = source
-    if not plain then
+    if ways[way] ~= "file" then
       local encoded = source:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)
       address = PROXY .. encoded .. "&w=" .. math.min(400, tw * 2) .. "&h=" .. math.min(300, room * 3)
-        .. "&fit=inside&we&output=png" .. (moving and "&page=" .. n or "")
+        .. "&fit=inside&we&output=png" .. (ways[way] == "frames" and "&page=" .. n or "")
     end
     asked = address
-    http.request({ url = address, binary = true, headers = { ["User-Agent"] = "Surf/1.0" } })
+    http.request({ url = address, binary = true, headers = { ["User-Agent"] = "Mozilla/5.0 (compatible; Surf/1.0)",
+      ["Accept"] = "image/png,image/jpeg,image/gif,*/*;q=0.5" } })
   end
 
-  local function arrived(ok, res)
+  local function arrived(ok, res, message)
     asked = nil
-    local body = ok and res and res.readAll()
+    local body = res and res.readAll()
+    local code = res and res.getResponseCode and res.getResponseCode()
     if res then res.close() end
-    local good, img = false, nil
-    if body and #body <= 400000 then good, img = pcall(picture, body, plain and ext or "png") end
-    if good and img then
+    local good, img, problem = false, nil, nil
+    local animated = ok and ways[way] == "file" and body and #body <= 1500000 and body:sub(1, 4) == "GIF8"
+    if animated then  -- the whole animation comes in one file
+      local all = {}
+      pcall(F.gif, body, tw * 2, room * 3, function(frame)
+        all[#all + 1] = F.frame(frame, tw, room)
+      end, 24)
+      if #all > 0 then
+        frames, at, note_ = all, 1, nil
+        if #all > 1 then timer = os.startTimer(0.15) end
+        return draw()
+      end
+    end
+    if ok and body and #body <= 1500000 then
+      local kind = plain and ext or "png"
+      good, img, problem = pcall(picture, body, kind)
+      if not good then problem, img = img, nil end
+    end
+    if img then
       local frame = F.frame(img, tw, room)
       -- the first answer replaces the small copy that was shown while waiting
       if note_ then frames, note_ = { frame }, nil else frames[#frames + 1] = frame end
-      if moving and #frames < 24 then ask(#frames) end
+      if ways[way] == "frames" and #frames < 24 then ask(#frames) end
       if #frames == 2 then timer = os.startTimer(0.15) end
-    elseif note_ then  -- no large copy: keep the small one, if there is one
-      note_ = frames[1] and "Click to close" or "Cannot open this picture"
+    elseif note_ then
+      -- the converter explains itself in a short JSON text
+      local reason = (not ok and body and body:match('"message"%s*:%s*"([^"]*)"'))
+        or (not ok and ((code and "HTTP " .. code) or tostring(message)))
+        or (body and #body > 1500000 and "file is too big") or tostring(problem or "empty answer")
+      why[#why + 1] = (ways[way] == "file" and "site: " or "converter: ") .. reason
+      if ways[way + 1] then
+        way = way + 1
+        ask(0)
+        draw()
+        return
+      end
+      -- every way failed: keep the small copy, if there is one, and say why
+      note_ = (frames[1] and "Small copy only. " or "Cannot open: ") .. table.concat(why, "; ")
     end
     draw()
   end
@@ -4028,7 +4473,7 @@ local function viewPicture(view)
     local e = { os.pullEventRaw() }
     local kind = e[1]
     if (kind == "http_success" or kind == "http_failure") and asked and e[2] == asked then
-      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4]) end
+      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4], e[3]) end
     elseif kind == "timer" and timer and e[2] == timer then
       if not paused then at = at % #frames + 1 draw() end
       timer = os.startTimer(0.15)
