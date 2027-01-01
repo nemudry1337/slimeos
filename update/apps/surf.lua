@@ -2487,7 +2487,8 @@ end
 
 local KIND = { png = true, nfp = true, nft = true }
 -- formats Surf cannot decode are converted to a small PNG by the free wsrv.nl service
-local CONVERT = { png = true, jpg = true, jpeg = true, webp = true, gif = true }
+local CONVERT = { png = true, jpg = true, jpeg = true, webp = true, gif = true, svg = true, avif = true,
+  tif = true, tiff = true, ico = true }
 local PROXY = "https://wsrv.nl/?url="
 local function converted(address)
   local encoded = address:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)
@@ -2648,6 +2649,23 @@ function F.box(value, room)
   local width = math.max(3, math.min(20, room or CW - 4))
   value = value:gsub("%s", " "):sub(1, width)
   return value .. string.rep(" ", width - #value)
+end
+
+-- the address of a picture; lazy pages keep the real one outside src
+function F.picSource(attr)
+  for _, name in ipairs({ "data%-src", "data%-original", "data%-lazy%-src", "src" }) do
+    local v = CSS.attr(attr, name)
+    if v and v ~= "" and not v:match("^data:") then return v end
+  end
+  local set = CSS.attr(attr, "srcset") or CSS.attr(attr, "data%-srcset")
+  return set and set:match("^%s*([^%s,]+)")
+end
+
+-- the picture behind a converter address
+function F.original(address)
+  if address:sub(1, #PROXY) ~= PROXY then return address end
+  local inner = address:sub(#PROXY + 1):match("^[^&]*")
+  return (inner:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
 -- "wget run ..." and similar commands in the page text become links
@@ -2942,7 +2960,7 @@ end
 
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
-  F.controls, F.cmds = {}, {}
+  F.controls, F.cmds, F.pics = {}, {}, {}
   local count_ = 0
   -- every field of a form; the ones on screen also become clickable
   local function field(kind, attr, default, form)
@@ -3454,26 +3472,61 @@ local function render(html, base)
     link = outer
   end
 
+  -- a piece of text that opens the picture full screen
+  local function opener(box, st, view, label)
+    local outer = link
+    links[#links + 1] = view.src
+    link = #links
+    F.pics[link] = view
+    box.space = true
+    for word in label:gmatch("%S+") do
+      add(box, word, st)
+      box.space = true
+    end
+    link = outer
+  end
+
   local function image(box, node, st)
     if st.hidden then return end
-    local alt = CSS.attr(node.attr, "alt")
-    local src = CSS.attr(node.attr, "src")
+    local attr = node.attr
+    local alt = entities(CSS.attr(attr, "alt") or "")
+    -- one-pixel counters are not pictures
+    if (tonumber(CSS.attr(attr, "width")) or 9) < 3 or (tonumber(CSS.attr(attr, "height")) or 9) < 3 then return end
+    local src = F.picSource(attr)
     local target = src and resolve(base, entities(src))
-    local ext = target and extension(target)
-    if ext and CONVERT[ext] then target, ext = converted(target), "png" end
-    local img = target and images[target]
-    if img and img.pixels or img and img.rows then
+    if not target then
+      if alt ~= "" then text(box, " [" .. alt .. "] ", st) end
+      return
+    end
+    local ext = extension(target)
+    local load = (ext == "nfp" or ext == "nft") and target or converted(target)
+    local img = images[load]
+    local view = { src = target, img = img or nil }
+    -- a picture inside a link still leads to the link, so it gets its own "open" mark
+    local linked = link and links[link] ~= target
+    if img and (img.pixels or img.rows) then
       newline(box)
       for _, row in ipairs(cells(img, box.w, link)) do
-        for _, seg in ipairs(row) do seg.pic = img end
+        for _, seg in ipairs(row) do seg.pic = view end
         if st.center and #row < box.w then
           table.insert(row, 1, spaces(math.floor((box.w - #row) / 2), st.bg))
         end
         push(box, row)
       end
+      if linked and (img.w or 99) >= 32 then
+        opener(box, st, view, ext == "gif" and "[+GIF]" or "[+]")
+        newline(box)
+      end
     else
-      if ext and KIND[ext] and img == nil and #wanted < 11 then wanted[#wanted + 1] = target end
-      if alt and alt ~= "" then text(box, " [" .. alt .. "] ", st) end
+      if img == nil and #wanted < 24 then wanted[#wanted + 1] = load end
+      local label = "[" .. (ext == "gif" and "GIF" or "Picture")
+      if alt ~= "" then label = label .. ": " .. latin(alt):sub(1, 30) end
+      if linked then
+        if alt ~= "" then text(box, " " .. (CSS.attr(attr, "alt") or ""), st) end
+        opener(box, st, view, ext == "gif" and "[+GIF]" or "[+]")
+      else
+        opener(box, st, view, label .. "]")
+      end
     end
   end
 
@@ -3615,7 +3668,9 @@ local function layout()
   if page.image then
     theme, themed, PAL = nil, false, nil
     lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
-    for _, row in ipairs(lines) do for _, seg in ipairs(row) do seg.pic = page.image end end
+    local view = { src = page.base, img = page.image }
+    F.pics = {}
+    for _, row in ipairs(lines) do for _, seg in ipairs(row) do seg.pic = view end end
   else
     render(page.html, page.base)
     if reading and url ~= HOME then
@@ -3884,38 +3939,127 @@ local function suggestion()
 end
 
 -- one picture over the whole screen; any click or key returns to the page
-local function viewPicture(img)
-  local tw, th = term.getSize()
+-- one frame of a picture as ready-to-blit rows that fill the screen
+function F.frame(img, tw, th)
   local cols = tw
   if img.pixels then cols = math.max(1, math.min(tw, math.floor(th * 3 * img.w / img.h / 2))) end
-  local rows = cells(img, cols)
-  term.setBackgroundColor(colors.black)
-  term.clear()
-  local top = math.max(0, math.floor((th - #rows) / 2))
-  for y = 1, math.min(#rows, th) do
+  local out = {}
+  for y, row in ipairs(cells(img, cols)) do
+    if y > th then break end
     local text, fg, bg = {}, {}, {}
-    for x, seg in ipairs(rows[y]) do
+    for x, seg in ipairs(row) do
+      if x > tw then break end
       text[x], fg[x], bg[x] = seg[1], colors.toBlit(seg[3] or colors.black), colors.toBlit(seg[4] or colors.white)
     end
-    term.setCursorPos(math.floor((tw - #text) / 2) + 1, top + y)
-    term.blit(table.concat(text), table.concat(fg), table.concat(bg))
+    out[y] = { table.concat(text), table.concat(fg), table.concat(bg) }
   end
+  return out
+end
+
+-- one picture over the whole screen. A large copy is downloaded; the frames of a GIF
+-- are asked for one by one and played. Space pauses, a click or another key closes.
+local function viewPicture(view)
+  local tw, th = term.getSize()
+  local room = th - 1
+  local frames, at, paused, timer, asked, note_ = {}, 1, false, nil, nil, "Loading..."
+  local source = F.original(view.src)
+  local ext = extension(source)
+  local plain = ext == "nfp" or ext == "nft"
+  local moving = not (plain or ext == "jpg" or ext == "jpeg" or ext == "png" or ext == "svg")
   local later = {}
+
+  local function draw()
+    term.setBackgroundColor(colors.black)
+    local rows = frames[at] or {}
+    local top = math.max(0, math.floor((room - #rows) / 2))
+    for y = 1, room do
+      term.setCursorPos(1, y)
+      term.clearLine()
+      local r = rows[y - top]
+      if r then
+        term.setCursorPos(math.floor((tw - #r[1]) / 2) + 1, y)
+        term.blit(r[1], r[2], r[3])
+      end
+    end
+    term.setCursorPos(1, th)
+    term.setTextColor(colors.white)
+    term.clearLine()
+    local status = note_
+    if not status then
+      status = #frames > 1 and ("GIF " .. at .. "/" .. #frames .. (paused and " paused" or "") .. "  Space: pause") or "Click to close"
+    end
+    term.write(status:sub(1, tw))
+  end
+
+  local function ask(n)
+    local address = source
+    if not plain then
+      local encoded = source:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)
+      address = PROXY .. encoded .. "&w=" .. math.min(400, tw * 2) .. "&h=" .. math.min(300, room * 3)
+        .. "&fit=inside&we&output=png" .. (moving and "&page=" .. n or "")
+    end
+    asked = address
+    http.request({ url = address, binary = true, headers = { ["User-Agent"] = "Surf/1.0" } })
+  end
+
+  local function arrived(ok, res)
+    asked = nil
+    local body = ok and res and res.readAll()
+    if res then res.close() end
+    local good, img = false, nil
+    if body and #body <= 400000 then good, img = pcall(picture, body, plain and ext or "png") end
+    if good and img then
+      local frame = F.frame(img, tw, room)
+      -- the first answer replaces the small copy that was shown while waiting
+      if note_ then frames, note_ = { frame }, nil else frames[#frames + 1] = frame end
+      if moving and #frames < 24 then ask(#frames) end
+      if #frames == 2 then timer = os.startTimer(0.15) end
+    elseif note_ then  -- no large copy: keep the small one, if there is one
+      note_ = frames[1] and "Click to close" or "Cannot open this picture"
+    end
+    draw()
+  end
+
+  if view.img then frames[1] = F.frame(view.img, tw, room) end
+  draw()
+  if http then ask(0) else note_ = "HTTP is disabled" draw() end
+
   while true do
     local e = { os.pullEventRaw() }
-    if e[1] == "mouse_click" or e[1] == "key" or e[1] == "terminate" or e[1] == "term_resize" then
-      if e[1] == "term_resize" then later[#later + 1] = e end
+    local kind = e[1]
+    if (kind == "http_success" or kind == "http_failure") and asked and e[2] == asked then
+      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4]) end
+    elseif kind == "timer" and timer and e[2] == timer then
+      if not paused then at = at % #frames + 1 draw() end
+      timer = os.startTimer(0.15)
+    elseif kind == "key" and e[2] == keys.space then
+      paused = not paused
+      draw()
+    elseif kind == "mouse_click" or kind == "key" or kind == "terminate" or kind == "term_resize" then
+      if kind == "term_resize" then later[#later + 1] = e end
       break
+    elseif kind ~= "mouse_up" and kind ~= "mouse_drag" and kind ~= "char" and kind ~= "key_up" then
+      later[#later + 1] = e
     end
-    if e[1] ~= "mouse_up" and e[1] ~= "mouse_drag" and e[1] ~= "char" and e[1] ~= "key_up" then later[#later + 1] = e end
   end
   for _, e in ipairs(later) do os.queueEvent(table.unpack(e)) end
   screen.prev = {}  -- repaint everything
 end
+
+-- opens a link: pictures in the viewer, everything else as a page
+function F.follow(n)
+  local target = links[n]
+  local ext = extension(target)
+  if F.pics[n] then viewPicture(F.pics[n])
+  elseif target:match("^https?://[^/]+/") and (CONVERT[ext] or KIND[ext]) then viewPicture({ src = target })
+  else navigate(target) end
+end
+
 local function firstPicture()
   for y = scroll + 1, scroll + VIEW do
     for _, seg in ipairs(lines[y] or {}) do
-      if seg.pic then return viewPicture(seg.pic) end
+      local view = seg.pic or seg[2] and F.pics[seg[2]]
+      if view then return viewPicture(view) end
     end
   end
   note = "No picture on screen"
@@ -4264,7 +4408,7 @@ local function onClick(_, x, y)
         if seg[2] then
           if F.controls[seg[2]] then F.activate(seg[2])
           elseif F.cmds[seg[2]] then sel = seg[2] F.run(F.cmds[seg[2]])
-          else navigate(links[seg[2]]) end
+          else F.follow(seg[2]) end
           return
         end
         if seg.pic then viewPicture(seg.pic) return end
@@ -4330,7 +4474,7 @@ local function onKey(_, key)
     end
   elseif key == keys.enter and F.controls[sel] then F.activate(sel)
   elseif key == keys.enter and F.cmds[sel] then F.run(F.cmds[sel])
-  elseif key == keys.enter and links[sel] then navigate(links[sel])
+  elseif key == keys.enter and links[sel] then F.follow(sel)
   else return false end
   return true
 end
