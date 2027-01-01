@@ -413,7 +413,10 @@ end
 local drawnBg = false
 local termW, termH = 51, 19
 local cardX, cardY, cardW, cardH = 1, 1, 36, 12
+local function bootRu()local p="/.slimeos/prefs.tbl"if not fs.exists(p)or fs.isDir(p)then return false end;local f=fs.open(p,"r")if not f then return false end;local s=f.readAll()or""f.close()return s:match('language%s*=%s*"ru"')~=nil end
+local function bootTr(s)if not bootRu()then return s end;local t={["Welcome to SlimeOS"]="\196\238\225\240\238 \239\238\230\224\235\238\226\224\242\252 \226 SlimeOS",["Starting Up..."]="\199\224\239\243\241\234...",["Loading System..."]="\199\224\227\240\243\231\234\224 \241\232\241\242\229\236\251...",["Loading Finder..."]="\199\224\227\240\243\231\234\224 Finder..."};return t[s]or(s:gsub("^Loading (.*)%.%.%.$","\199\224\227\240\243\231\234\224: %1..."))end
 function bootUI.draw(progress, status, extCount)
+status = bootTr(status)
 if not drawnBg then
 termW, termH = term.getSize()
 if term.setCursorBlink then term.setCursorBlink(false) end
@@ -436,7 +439,7 @@ end
 if cardH >= 13 then
 drawLogo(cardX + c((cardW - 16) / 2), cardY + 1)
 end
-local title = "Welcome to SlimeOS"
+local title = bootTr("Welcome to SlimeOS")
 local ty = cardY + (cardH >= 13 and 8 or 3)
 term.setCursorPos(cardX + math.max(1, c((cardW - #title) / 2)), ty)
 term.setTextColor(colors.black)
