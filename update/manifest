@@ -1,9 +1,18 @@
 slimeos-update 1
-build 183
+build 185
 version Release 3.0
 date 2027-01-01
 file Finder 9206 3295018809
 file Imagewriter 1475 2720265229
 file Updater 16120 2826949435
-file System 94706 941063817
+file System 94950 3571172854
 file Loader 26995 2834434568
+app about 6433 643557886
+app calculator 4600 4162175051
+app clock 3654 2995476112
+app devices 6787 4257482476
+app installer 19645 1386442742
+app music 30955 547116105
+app scrapbook 3911 3184642114
+app slimepaint 43167 1947473318
+app surf 180899 3545408239
