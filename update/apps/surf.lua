@@ -97,12 +97,200 @@ local function pause()
   for _, ev in ipairs(held) do os.queueEvent(table.unpack(ev, 1, ev.n)) end
 end
 
+-- pictures: PNG, NFP and NFT, drawn with 2x3 teletext pixels
+local inflate
+do
+local a,b,c=string.byte,string.char,math.floor
+local d=table.concat
+local q={}for g=0,32 do q[g]=2^g end;local r={3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}local s={0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0}local t={1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}local u={0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13}local v={16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}local w={}for g=0,255 do w[g]=b(g)end;local function x(y,l,z)z=z or 0;local A,B,C={},{},{}for D=0,15 do A[D]=0 end;for E=0,l-1 do local F=y[z+E]A[F]=A[F]+1 end;C[1]=0;for D=1,14 do C[D+1]=C[D]+A[D]end;for E=0,l-1 do local F=y[z+E]if F~=0 then B[C[F]]=E;C[F]=C[F]+1 end end;return{count=A,symbol=B}end;local G,H;local function I()if not G then local F={}for g=0,143 do F[g]=8 end;for g=144,255 do F[g]=9 end;for g=256,279 do F[g]=7 end;for g=280,287 do F[g]=8 end;G=x(F,288)local o={}for g=0,29 do o[g]=5 end;H=x(o,30)end;return G,H end;local function J(K)local L,M,N=1,0,0;local k,l={},0;local j,O,P={},"",0;local Q=8192;local function R()local S=d(k,"",1,l)j[#j+1]=S;O=O..S;P=P+l;l=0 end;local function T(U)local V=M;while N<U do local m=a(K,L)if not m then error("unexpected end of compressed data",0)end;L=L+1;V=V+m*q[N]N=N+8 end;M=c(V/q[U])N=N-U;return V%q[U]end;local function W(X)local A,B=X.count,X.symbol;local Y,Z,_=0,0,0;for D=1,15 do Y=Y+T(1)local n=A[D]if Y-n<Z then return B[_+Y-Z]end;_=_+n;Z=(Z+n)*2;Y=Y*2 end;error("invalid Huffman code",0)end;local function a0(a1,a2)while true do local E=W(a1)if E<256 then l=l+1;k[l]=w[E]if l==Q then R()end elseif E==256 then return else E=E-256;if not r[E]then error("invalid length symbol",0)end;local D=r[E]+T(s[E])local a3=W(a2)+1;if not t[a3]then error("invalid distance symbol",0)end;local a4=t[a3]+T(u[a3])if a4>P+l then error("distance too far back",0)end;for a5=1,D do l=l+1;local a6=l-a4;if a6>0 then k[l]=k[a6]else k[l]=w[a(O,P+a6)]end;if l==Q then R()end end end end end;local function a7()local a8,a9,aa=T(5)+257,T(5)+1,T(4)+4;local y={}for g=0,18 do y[g]=0 end;for g=1,aa do y[v[g]]=T(3)end;local ab=x(y,19)local ac=0;while ac<a8+a9 do local E=W(ab)if E<16 then y[ac]=E;ac=ac+1 else local ad,ae=0,0;if E==16 then ad=y[ac-1]ae=3+T(2)elseif E==17 then ae=3+T(3)else ae=11+T(7)end;for a5=1,ae do y[ac]=ad;ac=ac+1 end end end;return x(y,a8,0),x(y,a9,a8)end;local af;repeat af=T(1)local ag=T(2)if ag==0 then M,N=0,0;local D=a(K,L)+a(K,L+1)*256;L=L+4;for g=0,D-1 do l=l+1;k[l]=w[a(K,L+g)]if l==Q then R()end end;L=L+D elseif ag==1 then a0(I())elseif ag==2 then a0(a7())else error("invalid block type",0)end until af==1;if l>0 then j[#j+1]=d(k,"",1,l)end;return d(j)end;
+inflate=J
+end
+
+local images, wanted, loading = {}, {}, nil  -- cache by address, queue, current download
+
+local function u32(s, i)
+  local a, b, c, d = s:byte(i, i + 3)
+  return a * 16777216 + b * 65536 + c * 256 + d
+end
+
+local PAL
+local function nearest(r, g, b)
+  if not PAL then
+    PAL = {}
+    for n = 0, 15 do
+      local pr, pg, pb = term.nativePaletteColor(2 ^ n)
+      PAL[#PAL + 1] = { 2 ^ n, pr * 255, pg * 255, pb * 255 }
+    end
+  end
+  local best, col = math.huge, 1
+  for _, p in ipairs(PAL) do
+    local d = 3 * (r - p[2]) ^ 2 + 6 * (g - p[3]) ^ 2 + (b - p[4]) ^ 2
+    if d < best then best, col = d, p[1] end
+  end
+  return col
+end
+
+-- returns { w, h, pixels = {colour, ...} } or nil and a reason
+local function png(data)
+  if data:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil, "not a PNG" end
+  local pos, idat, plte, trns, w, h, depth, kind, lace = 9, {}, nil, nil
+  while pos + 7 <= #data do
+    local len, tag = u32(data, pos), data:sub(pos + 4, pos + 7)
+    local body = data:sub(pos + 8, pos + 7 + len)
+    if tag == "IHDR" then
+      w, h = u32(body, 1), u32(body, 5)
+      depth, kind, lace = body:byte(9), body:byte(10), body:byte(13)
+    elseif tag == "PLTE" then plte = body
+    elseif tag == "tRNS" then trns = body
+    elseif tag == "IDAT" then idat[#idat + 1] = body
+    elseif tag == "IEND" then break end
+    pos = pos + 12 + len
+  end
+  if not w or lace ~= 0 or depth > 8 then return nil, "unsupported PNG" end
+  if w < 1 or h < 1 or w * h > 250000 then return nil, "picture is too big" end
+  local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[kind]
+  if not channels then return nil, "unsupported PNG" end
+  local raw = inflate(table.concat(idat):sub(3))
+  pause()
+  local stride = math.ceil(w * channels * depth / 8)
+  local bpp = math.max(1, math.floor(channels * depth / 8))
+  local prev, out, cache, at = {}, {}, {}, 1
+  for y = 1, h do
+    local filter, row = raw:byte(at), { raw:byte(at + 1, at + stride) }
+    at = at + stride + 1
+    for i = 1, stride do
+      local left, up, corner = i > bpp and row[i - bpp] or 0, prev[i] or 0, i > bpp and prev[i - bpp] or 0
+      local add = 0
+      if filter == 1 then add = left
+      elseif filter == 2 then add = up
+      elseif filter == 3 then add = math.floor((left + up) / 2)
+      elseif filter == 4 then
+        local p = left + up - corner
+        local pa, pb, pc = math.abs(p - left), math.abs(p - up), math.abs(p - corner)
+        add = (pa <= pb and pa <= pc) and left or pb <= pc and up or corner
+      end
+      row[i] = (row[i] + add) % 256
+    end
+    prev = row
+    for x = 0, w - 1 do
+      local r, g, b, alpha = 0, 0, 0, 255
+      if depth < 8 then
+        local bit = x * depth
+        local v = math.floor(row[math.floor(bit / 8) + 1] / 2 ^ (8 - depth - bit % 8)) % 2 ^ depth
+        if kind == 3 then r, g, b = plte:byte(v * 3 + 1, v * 3 + 3) alpha = trns and trns:byte(v + 1) or 255
+        else r = v * 255 / (2 ^ depth - 1) g, b = r, r end
+      else
+        local i = x * channels + 1
+        if kind == 2 then r, g, b = row[i], row[i + 1], row[i + 2]
+        elseif kind == 6 then r, g, b, alpha = row[i], row[i + 1], row[i + 2], row[i + 3]
+        elseif kind == 3 then
+          local v = row[i]
+          r, g, b = plte:byte(v * 3 + 1, v * 3 + 3)
+          alpha = trns and trns:byte(v + 1) or 255
+        else
+          r = row[i] g, b = r, r
+          if kind == 4 then alpha = row[i + 1] end
+        end
+      end
+      local col = colors.white
+      if alpha >= 128 then
+        local key = r * 65536 + g * 256 + b
+        col = cache[key]
+        if not col then col = nearest(r, g, b) cache[key] = col end
+      end
+      out[#out + 1] = col
+    end
+    if y % 32 == 0 then pause() end
+  end
+  return { w = w, h = h, pixels = out }
+end
+
+-- turn a picture into page lines no wider than cols characters
+local function cells(img, cols, link)
+  local rows = {}
+  if img.rows then  -- NFT is already made of characters
+    for y, r in ipairs(img.rows) do
+      local row = {}
+      for x = 1, math.min(#r, cols) do row[x] = { r[x][1], link, r[x][3], r[x][4], img = true } end
+      rows[y] = row
+    end
+    return rows
+  end
+  local pw = math.min(img.w, cols * 2)
+  local ph = math.max(1, math.floor(img.h * pw / img.w + 0.5))
+  local function pixel(x, y)
+    if x >= pw or y >= ph then return colors.white end
+    local sx = math.floor((x + 0.5) * img.w / pw)
+    local sy = math.floor((y + 0.5) * img.h / ph)
+    return img.pixels[sy * img.w + sx + 1] or colors.white
+  end
+  for cy = 0, math.ceil(ph / 3) - 1 do
+    local row = {}
+    for cx = 0, math.ceil(pw / 2) - 1 do
+      local px, count = {}, {}
+      for n = 0, 5 do
+        local col = pixel(cx * 2 + n % 2, cy * 3 + math.floor(n / 2))
+        px[n + 1] = col
+        count[col] = (count[col] or 0) + 1
+      end
+      local one, two
+      for col, n in pairs(count) do
+        if not one or n > count[one] then one, two = col, one
+        elseif not two or n > count[two] then two = col end
+      end
+      two = two or one
+      local last = px[6] == two and two or one
+      local other = last == one and two or one
+      local bits = 0
+      for n = 1, 5 do
+        if other ~= last and px[n] == other then bits = bits + 2 ^ (n - 1) end
+      end
+      row[cx + 1] = { string.char(128 + bits), link, other, last, img = true }
+    end
+    rows[#rows + 1] = row
+    if cy % 16 == 15 then pause() end
+  end
+  return rows
+end
+
+local function picture(data, ext)
+  if ext == "png" then return png(data) end
+  if ext == "nft" then
+    if not nft then return nil, "no NFT support" end
+    local rows = {}
+    for y, l in ipairs(nft.parse(data)) do
+      local row = {}
+      for i = 1, #l.text do
+        row[i] = { l.text:sub(i, i), nil, colors.fromBlit(l.foreground:sub(i, i)) or colors.black,
+          colors.fromBlit(l.background:sub(i, i)) or colors.white }
+      end
+      rows[y] = row
+    end
+    return { rows = rows }
+  end
+  local parsed = paintutils.parseImage(data)
+  local w = 0
+  for _, l in ipairs(parsed) do w = math.max(w, #l) end
+  if w == 0 then return nil, "empty picture" end
+  local out = {}
+  for y, l in ipairs(parsed) do
+    for x = 1, w do out[(y - 1) * w + x] = (l[x] and l[x] ~= 0) and l[x] or colors.white end
+  end
+  return { w = w, h = #parsed, pixels = out }
+end
+
+local KIND = { png = true, nfp = true, nft = true }
+local function extension(address)
+  local e = address:match("^[^?]*%.(%a+)")
+  return e and e:lower()
+end
+
 local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true, ol = true, table = true,
   h1 = true, h2 = true, h3 = true, h4 = true, h5 = true, h6 = true, hr = true, pre = true,
   article = true, section = true, header = true, footer = true, nav = true, blockquote = true, form = true }
 
 local function render(html, base)
-  lines, links, title = {}, {}, nil
+  lines, links, title, wanted = {}, {}, nil, {}
   local line, x, space, link = {}, 0, false, nil
   local function newline(blank)
     if x > 0 then lines[#lines + 1] = line end
@@ -155,7 +343,17 @@ local function render(html, base)
       end
     elseif tag == "img" then
       local alt = attr:match('alt%s*=%s*"([^"]+)"')
-      if alt then text(" [" .. alt .. "] ") end
+      local src = attr:match('%ssrc%s*=%s*"([^"]*)"') or attr:match("%ssrc%s*=%s*'([^']*)'")
+      local target = src and resolve(base, entities(src))
+      local ext = target and extension(target)
+      local img = target and images[target]
+      if img then
+        newline()
+        for _, row in ipairs(cells(img, CW, link)) do lines[#lines + 1] = row end
+      else
+        if ext and KIND[ext] and img == nil and #wanted < 8 then wanted[#wanted + 1] = target end
+        if alt then text(" [" .. alt .. "] ") end
+      end
     elseif BLOCK[tag] then
       newline(tag == "p" or tag:match("^h%d$") ~= nil)
       if tag == "li" and close == "" then add("*") space = true end
@@ -184,7 +382,7 @@ end
 -- rebuild the page, also after the window is resized
 local function layout()
   if page.image then
-    lines, links, title = page.image, {}, "Picture"
+    lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
   else
     render(page.html, page.base)
   end
@@ -210,25 +408,34 @@ local function feed()
   if audio.speaker.playAudio(audio.buffer) then audio.buffer = nil end
 end
 
-local function picture(data, ext)
-  local rows = {}
-  if ext == "nft" and nft then
-    for y, l in ipairs(nft.parse(data)) do
-      local row = {}
-      for i = 1, #l.text do
-        row[i] = { l.text:sub(i, i), nil, colors.fromBlit(l.foreground:sub(i, i)) or colors.black,
-          colors.fromBlit(l.background:sub(i, i)) or colors.white }
-      end
-      rows[y] = row
-    end
-  else
-    for y, l in ipairs(paintutils.parseImage(data)) do
-      local row = {}
-      for x, col in ipairs(l) do row[x] = { " ", nil, colors.black, col ~= 0 and col or colors.white } end
-      rows[y] = row
+local function fetch()
+  if loading then return end
+  for _, address in ipairs(wanted) do
+    if images[address] == nil then
+      loading = address
+      http.request({ url = address, binary = true,
+        headers = { ["User-Agent"] = "Surf/1.0", ["Accept"] = "image/png,*/*" } })
+      return
     end
   end
-  return rows
+end
+
+-- a failed picture is remembered as false, so it is not asked for again
+local function pictureArrived(ok, res)
+  local address = loading
+  loading = nil
+  local img = false
+  if res then
+    local body = ok and res.readAll()
+    res.close()
+    if body and #body <= 400000 then
+      local good, decoded = pcall(picture, body, extension(address))
+      img = good and decoded or false
+    end
+  end
+  images[address] = img
+  if img and page and not page.image then layout() end
+  fetch()
 end
 
 local function request(target, action, hops)
@@ -251,7 +458,9 @@ local function navigate(target, action)
     if action == "back" then at = table.remove(back)[2]
     elseif action == "fwd" then at = table.remove(fwd)[2]
     elseif action == "reload" then at = scroll end
+    if action == "reload" then images = {} end
     show(html, final, image)
+    fetch()
     url, sel = final, 0
     scroll = math.max(0, math.min(at, #lines - VIEW))
   end
@@ -274,8 +483,10 @@ local function receive(body, kind, final, commit)
     audio = { speaker = speaker, data = body, pos = 1, decode = dfpwm.make_decoder() }
     note, state.status = "Playing... Stop to end", "playing"
     feed()
-  elseif ext == "nfp" or ext == "nft" then
-    commit(final, nil, picture(body, ext))
+  elseif KIND[ext] then
+    local good, img, why = pcall(picture, body, ext)
+    if good and img then commit(final, nil, img)
+    else note = "Cannot show picture: " .. tostring(good and why or img) end
   elseif kind == "" or kind:find("text") or kind:find("html") or kind:find("xml") or kind:find("json") then
     local cp1251 = (kind .. body:sub(1, 2000):lower()):find("windows%-1251") ~= nil
     body = decode(body:sub(1, 300000), cp1251)
@@ -289,6 +500,11 @@ local function receive(body, kind, final, commit)
 end
 
 local function onHttp(_, event, address, res, errRes)
+  if loading and address == loading and not (pending and address == pending.url) then
+    if event == "http_success" then pictureArrived(true, res)
+    else pictureArrived(false, errRes) end
+    return true
+  end
   if not pending or address ~= pending.url then return false end
   local job = pending
   pending, note = nil, nil
@@ -344,7 +560,7 @@ local function printPage()
   local text = {}
   for _, l in ipairs(lines) do
     local row = ""
-    for _, seg in ipairs(l) do row = row .. seg[1] end
+    for _, seg in ipairs(l) do if not seg.img then row = row .. seg[1] end end
     text[#text + 1] = row
   end
   if not printer.newPage() then note = "Check paper and ink" return end
@@ -411,7 +627,7 @@ local function onDraw(_, c)
   local w, h = c:width(), c:height()
   if w - 1 ~= CW then
     CW = w - 1
-    if page then layout() end
+    if page then layout() fetch() end
   end
   VIEW = math.max(1, h - 4)
   move(0)
