@@ -2623,8 +2623,27 @@ local function article(html)
   return html
 end
 
+-- forms of the current page: one table, the main chunk is short of locals
+local F = { controls = {}, values = {} }
+
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
+  F.controls = {}
+  local form, count_, buttonLink = nil, 0, false
+  -- every field of a form; the ones on screen also become clickable
+  local function field(kind, attr, default)
+    count_ = count_ + 1
+    local c = { kind = kind, n = count_, form = form, default = default,
+      name = CSS.attr(attr, "name"), value = default }
+    if F.values[c.n] ~= nil then c.value = F.values[c.n] end
+    if form then form.fields[#form.fields + 1] = c end
+    return c
+  end
+  local function clickable(c, label)
+    links[#links + 1] = label
+    F.controls[#links] = c
+    return #links
+  end
   local line, x, space, link = {}, 0, false, nil
   local big = russian and not native() and (html:find("[\128-\159]") or html:find("&#1[01]%d%d;")) ~= nil
   local limit, gapWidth = big and CW * 2 or CW, big and 3 or 1
@@ -2917,6 +2936,57 @@ local function render(html, base)
       end
     end
 
+    if tag == "form" then
+      form = nil
+      if opening then
+        local action = entities(CSS.attr(attr, "action") or "")
+        form = { fields = {}, post = (CSS.attr(attr, "method") or ""):lower() == "post",
+          action = action == "" and base or resolve(base, action) }
+      end
+    elseif tag == "button" then
+      if opening and not now().hidden then
+        local kind = (CSS.attr(attr, "type") or "submit"):lower()
+        local c = { kind = kind, form = form, name = CSS.attr(attr, "name"), value = entities(CSS.attr(attr, "value") or "") }
+        if form and kind == "submit" then form.fields[#form.fields + 1] = c end
+        if not link then link, buttonLink = clickable(c, "Button"), true end
+      elseif buttonLink then
+        link, buttonLink = nil, false
+      end
+    elseif (tag == "textarea" or tag == "select") and opening then
+      local from, to = html:find("</" .. anyCase(tag) .. "%s*>", pos)
+      local inner = html:sub(pos, (from or #html + 1) - 1)
+      pos = (to or #html) + 1
+      local hidden = now().hidden
+      if stack[#stack].tag == tag then stack[#stack] = nil end
+      local c
+      if tag == "textarea" then
+        c = field("textarea", attr, entities(inner))
+      else
+        local options, chosen = {}, 1
+        for oattr, label in inner:gmatch("<[Oo][Pp][Tt][Ii][Oo][Nn]([^>]*)>([^<]*)") do
+          label = entities(label):gsub("%s+", " "):match("^%s*(.-)%s*$")
+          local v = CSS.attr(oattr, "value")
+          options[#options + 1] = { label = latin(label), value = v and entities(v) or label }
+          if oattr:lower():find("selected") then chosen = #options end
+        end
+        c = field("select", attr, chosen)
+        c.options = options
+      end
+      if not hidden then
+        local shown
+        if c.kind == "select" then
+          shown = "[" .. (c.options[c.value] and c.options[c.value].label or ""):sub(1, 16) .. " v]"
+        else
+          shown = c.value ~= "" and c.value:gsub("%s+", " "):sub(1, 24) or "________"
+        end
+        local outer = link
+        link = clickable(c, c.name or "Field")
+        space = true
+        for word in shown:gmatch("%S+") do add(word) space = true end
+        link = outer
+      end
+    end
+
     if tag == "a" then
       link = nil
       local href = opening and CSS.attr(attr, "[Hh][Rr][Ee][Ff]")
@@ -2930,21 +3000,39 @@ local function render(html, base)
     elseif tag == "hr" and not now().hidden and not cell then
       newline()
       lines[#lines + 1] = { { string.rep("\140", CW), nil, colors.lightGray, paper or colors.white, img = true } }
-    elseif tag == "input" and not now().hidden then
+    elseif tag == "input" then
       local kind = (CSS.attr(attr, "type") or "text"):lower()
-      local value = CSS.attr(attr, "value") or ""
-      if kind ~= "hidden" then
+      local value = entities(CSS.attr(attr, "value") or "")
+      if kind == "checkbox" or kind == "radio" then
+        local c = field(kind, attr, attr:lower():find("%schecked") ~= nil)
+        c.on = value ~= "" and value or "on"
+      else
+        field(kind, attr, value)
+      end
+      -- a hidden field is sent with the form but never drawn
+      local c = form and form.fields[#form.fields] or nil
+      if not c or c.n ~= count_ then c = { kind = kind, n = count_, value = F.values[count_] or value, name = CSS.attr(attr, "name") } end
+      if kind ~= "hidden" and not now().hidden then
         local st = CSS.style(rules, "input", attr, now())
         if not st.hidden then
           st.button = true
           stack[#stack + 1] = st
+          local outer = link
+          link = clickable(c, c.name or kind)
           space = true
           edge(true)
           space = false
-          if kind == "submit" or kind == "button" then text(value ~= "" and value or "OK")
-          elseif kind == "checkbox" or kind == "radio" then add("[ ]")
-          else add(value ~= "" and entities(value) or "________") end
+          if kind == "submit" or kind == "button" or kind == "reset" or kind == "image" then
+            text(value ~= "" and value or "OK")
+          elseif kind == "checkbox" or kind == "radio" then add(c.value and "[x]" or "[ ]")
+          else
+            local shown = c.value
+            if kind == "password" then shown = string.rep("*", #shown) end
+            if shown == "" then shown = CSS.attr(attr, "placeholder") or "________" end
+            add(latin(shown):sub(1, 24))
+          end
           edge(false)
+          link = outer
           stack[#stack] = nil
           space = true
         end
@@ -3029,6 +3117,7 @@ local function layout()
 end
 
 local function show(html, base, image)
+  F.values = {}
   page = { html = html, base = base, image = image }
   layout()
 end
@@ -3084,8 +3173,11 @@ end
 local function request(target, action, hops)
   pending = { url = target, action = action, hops = hops or 0 }
   note = "Opening " .. target
-  http.request({ url = target, binary = true, redirect = false,
-    headers = { ["User-Agent"] = "Surf/1.0 (text browser)", ["Accept"] = "text/html,text/plain" } })
+  local body = F.body
+  F.body = nil
+  http.request({ url = target, binary = true, redirect = false, body = body,
+    headers = { ["User-Agent"] = "Surf/1.0 (text browser)", ["Accept"] = "text/html,text/plain",
+      ["Content-Type"] = body and "application/x-www-form-urlencoded" or nil } })
 end
 
 -- action: nil for a new page, "back", "fwd" or "reload"
@@ -3202,15 +3294,17 @@ end
 
 local function bookmark()
   if url == HOME then return end
-  for _, m in ipairs(marks) do
-    if m.url == url then return end
+  -- pressing the button again removes the bookmark
+  local removed = false
+  for i = #marks, 1, -1 do
+    if marks[i].url == url then table.remove(marks, i) removed = true end
   end
-  marks[#marks + 1] = { url = url, title = title or url }
+  if not removed then marks[#marks + 1] = { url = url, title = title or url } end
   local f = fs.open(STORE, "w")
   if not f then note = "Disk is full" return end
   f.write(textutils.serialize(marks))
   f.close()
-  note = "Bookmark added"
+  note = removed and "Bookmark removed" or "Bookmark added"
 end
 
 local function printPage()
@@ -3241,7 +3335,7 @@ local function printPage()
 end
 
 local function suggestion()
-  if not (completion and edit and edit.text ~= "") then return "" end
+  if not (completion and edit and not edit.field and edit.text ~= "") then return "" end
   local words = {}
   for _, f in ipairs(FAVS) do words[#words + 1] = f[2] end
   for _, m in ipairs(marks) do words[#words + 1] = m.url end
@@ -3362,7 +3456,7 @@ local function newLogo(w, h)
   local frame = pine.newFrame(1, 1, w, h)
   frame:setBackgroundColor(colors.white)
   frame:setFoV(50)
-  frame:setCamera(-2.15, 0, 0, 0, 0, 0)
+  frame:setCamera(-3.5, 0, 0, 0, 0, 0)
   local object = frame:newObject(logoModel(), 0, 0, 0)
   return { w = w, h = h, draw = function(c, left, top, angle)
     object:setRot(0, angle, 0)
@@ -3405,7 +3499,9 @@ local function drawBar(c, w)
   c:fill(x, 1, room, 1, " ", black, white)
   if edit and not (url == HOME and edit.label == "Search:") then
     local prefix = edit.label == "Search:" and "? " or ""
-    local shown = (prefix .. edit.text .. "_"):sub(-room)
+    if edit.field then prefix = edit.label .. " " end
+    local typedText = edit.field and edit.field.kind == "password" and string.rep("*", #edit.text) or edit.text
+    local shown = (prefix .. typedText .. "_"):sub(-room)
     c:text(x, 1, shown, black, white)
     c:text(x + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), colors.gray, white)
   else
@@ -3419,7 +3515,9 @@ local function drawHome(c, w, h)
   hits = {}
   c:fill(1, 1, w, h, " ", colors.black, colors.white)
   local ru = native()
-  local fw, fh = math.min(w, 20), math.max(3, math.min(7, h - 11))
+  -- the logo frame keeps one shape, so the model fits it at any window size
+  local fh = math.max(6, math.min(7, h - 9))
+  local fw = math.min(w, math.floor(fh * 20 / 7 + 0.5))
   if not logo or logo.w ~= fw or logo.h ~= fh then logo = newLogo(fw, fh) end
   c.raw = true
   logo.draw(c, math.floor((w - fw) / 2) + 1, 2, os.clock() * 1.6 % (2 * math.pi))
@@ -3471,8 +3569,8 @@ local function drawHome(c, w, h)
   end
   if #recent > 0 and y + 1 < h then
     heading(ru and "\205\229\228\224\226\237\232\229" or "Recent")
-    for _, m in ipairs(recent) do
-      if y >= h then break end
+    for i, m in ipairs(recent) do
+      if i > 2 or y >= h then break end
       c:text(bx, y, ("\7 " .. (m.title or m.url)):sub(1, bw), colors.blue, colors.white)
       hits[#hits + 1] = { bx, bx + bw - 1, y, function() edit = nil navigate(m.url) end }
       y = y + 1
@@ -3529,8 +3627,60 @@ local function onDraw(_, c)
   end
 end
 
+function F.submit(form, button)
+  if not form or not form.action then note = "This button needs JavaScript" return end
+  local parts = {}
+  for _, c in ipairs(form.fields) do
+    local kind, value = c.kind, c.value
+    if kind == "submit" or kind == "button" or kind == "reset" or kind == "image" then
+      if c ~= button then value = nil end
+    elseif kind == "checkbox" or kind == "radio" then value = value and c.on or nil
+    elseif kind == "select" then value = c.options[value] and c.options[value].value
+    end
+    if c.name and c.name ~= "" and value then parts[#parts + 1] = query(c.name) .. "=" .. query(value) end
+  end
+  local data, target = table.concat(parts, "&"), form.action:gsub("#.*", "")
+  if form.post then F.body = data
+  else target = target:gsub("%?.*", "") .. "?" .. data end
+  navigate(target)
+end
+
+-- a click or Enter on a field or button
+function F.activate(id)
+  local c = F.controls[id]
+  local kind = c.kind
+  sel = id
+  if kind == "submit" or kind == "image" then F.submit(c.form, c) return end
+  if kind == "button" then note = "This button needs JavaScript" return end
+  if kind == "reset" then F.values = {}
+  elseif kind == "checkbox" then F.values[c.n] = not c.value
+  elseif kind == "radio" then
+    for _, other in ipairs(c.form and c.form.fields or {}) do
+      if other.kind == "radio" and other.name == c.name then F.values[other.n] = false end
+    end
+    F.values[c.n] = true
+  elseif kind == "select" then
+    if #c.options > 0 then F.values[c.n] = c.value % #c.options + 1 end
+  else
+    edit = { label = (c.name or "Text") .. ":", text = c.value, field = c }
+    return
+  end
+  layout()
+end
+
+-- keeps what was typed into a field
+function F.commit()
+  if edit and edit.field then
+    F.values[edit.field.n] = edit.text
+    edit = nil
+    layout()
+    return true
+  end
+end
+
 local function onClick(_, x, y)
   local w = CW + 1
+  F.commit()
   if y == 1 then
     for _, hit in ipairs(barHits) do
       if x >= hit[1] and x <= hit[2] then
@@ -3560,7 +3710,10 @@ local function onClick(_, x, y)
     local at = 0
     for _, seg in ipairs(lines[row + scroll] or {}) do
       if x > at and x <= at + #seg[1] then
-        if seg[2] then navigate(links[seg[2]]) return end
+        if seg[2] then
+          if F.controls[seg[2]] then F.activate(seg[2]) else navigate(links[seg[2]]) end
+          return
+        end
         if seg.pic then viewPicture(seg.pic) return end
       end
       at = at + #seg[1]
@@ -3580,7 +3733,21 @@ end
 local function onKey(_, key)
   if edit then
     if key == keys.backspace then edit.text = edit.text:sub(1, -2)
-    elseif key == keys.tab then edit.text = edit.text .. suggestion()
+    elseif key == keys.tab then
+      if edit.field then F.commit() else edit.text = edit.text .. suggestion() end
+    elseif key == keys.enter and edit.field then
+      local form, fields = edit.field.form, 0
+      for _, c in ipairs(form and form.fields or {}) do
+        if c.kind ~= "hidden" and c.kind ~= "submit" and c.kind ~= "checkbox" and c.kind ~= "radio" then fields = fields + 1 end
+      end
+      local n = edit.field.n
+      F.commit()
+      -- like a browser search box: one field, Enter sends it
+      if fields == 1 then
+        for _, c in ipairs(F.controls[sel] and F.controls[sel].form and F.controls[sel].form.fields or {}) do
+          if c.n == n then F.submit(c.form) break end
+        end
+      end
     elseif key == keys.enter then
       local text, search = edit.text, edit.label == "Search:"
       edit = nil
@@ -3605,6 +3772,7 @@ local function onKey(_, key)
         if seg[2] == sel and (n <= scroll or n > scroll + VIEW) then scroll = 0 move(n - 2) end
       end
     end
+  elseif key == keys.enter and F.controls[sel] then F.activate(sel)
   elseif key == keys.enter and links[sel] then navigate(links[sel])
   else return false end
   return true

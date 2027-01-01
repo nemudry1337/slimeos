@@ -1,9 +1,9 @@
 slimeos-update 1
-build 162
+build 165
 version Release 3.0
 date 2027-01-01
 file Finder 9230 4235663748
 file Imagewriter 1475 2720265229
 file Updater 16120 2826949435
-file System 94135 522433954
+file System 94136 253664990
 file Loader 26990 566429610
