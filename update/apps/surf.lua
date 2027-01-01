@@ -2626,6 +2626,12 @@ end
 -- forms of the current page: one table, the main chunk is short of locals
 local F = { controls = {}, values = {} }
 
+function F.box(value)
+  local width = math.max(8, math.min(20, CW - 4))
+  value = value:gsub("%s", " "):sub(1, width)
+  return value .. string.rep(" ", width - #value)
+end
+
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
   F.controls = {}
@@ -2976,13 +2982,16 @@ local function render(html, base)
         local shown
         if c.kind == "select" then
           shown = "[" .. (c.options[c.value] and c.options[c.value].label or ""):sub(1, 16) .. " v]"
-        else
-          shown = c.value ~= "" and c.value:gsub("%s+", " "):sub(1, 24) or "________"
         end
         local outer = link
         link = clickable(c, c.name or "Field")
         space = true
-        for word in shown:gmatch("%S+") do add(word) space = true end
+        if c.kind == "select" then
+          for word in shown:gmatch("%S+") do add(word) space = true end
+        else
+          add(F.box(c.value))
+          space = true
+        end
         link = outer
       end
     end
@@ -3028,8 +3037,9 @@ local function render(html, base)
           else
             local shown = c.value
             if kind == "password" then shown = string.rep("*", #shown) end
-            if shown == "" then shown = CSS.attr(attr, "placeholder") or "________" end
-            add(latin(shown):sub(1, 24))
+            if shown == "" then shown = latin(CSS.attr(attr, "placeholder") or "")
+            elseif F.values[c.n] == nil then shown = latin(shown) end
+            add(F.box(shown))
           end
           edge(false)
           link = outer
@@ -3181,11 +3191,34 @@ local function request(target, action, hops)
 end
 
 -- action: nil for a new page, "back", "fwd" or "reload"
+-- <meta http-equiv="refresh">: the address a page sends the visitor on to
+function F.refresh(html, base)
+  for tag in html:gsub("<!%-%-.-%-%->", ""):gmatch("<[Mm][Ee][Tt][Aa]%s[^>]*>") do
+    if tag:lower():find("http%-equiv%s*=%s*[\"']?%s*refresh") then
+      local value = tag:match('[Cc][Oo][Nn][Tt][Ee][Nn][Tt]%s*=%s*"(.-)"') or tag:match("[Cc][Oo][Nn][Tt][Ee][Nn][Tt]%s*=%s*'(.-)'")
+      local delay, address = (value or ""):match("^%s*(%d+)[%d%.]*%s*[;,]%s*[Uu][Rr][Ll]%s*=%s*(.-)%s*$")
+      -- long delays are slideshows and auto-reloads, those stay on the page
+      if delay and tonumber(delay) <= 10 then
+        address = address:gsub("^[\"']", ""):gsub("[\"']$", "")
+        local target = address ~= "" and resolve(base, entities(address))
+        if target and target ~= base then return target end
+      end
+    end
+  end
+end
+
 local function navigate(target, action)
   stopSound()
   edit, pending, note = nil, nil, nil
   local here = { url, scroll }
+  local hops = 0
   local function commit(final, html, image)
+    local onward = html and not image and final ~= HOME and hops < 5 and F.refresh(html, final)
+    if onward then
+      hops = hops + 1
+      request(onward, commit)
+      return
+    end
     if action == "back" then fwd[#fwd + 1] = here
     elseif action == "fwd" then back[#back + 1] = here
     elseif action ~= "reload" then back[#back + 1] = here fwd = {} end
@@ -3497,12 +3530,12 @@ local function drawBar(c, w)
   x = x + 1
   local room = math.max(1, w - x + 1)
   c:fill(x, 1, room, 1, " ", black, white)
-  if edit and not (url == HOME and edit.label == "Search:") then
+  if edit and not edit.field and not (url == HOME and edit.label == "Search:") then
     local prefix = edit.label == "Search:" and "? " or ""
     if edit.field then prefix = edit.label .. " " end
     local typedText = edit.field and edit.field.kind == "password" and string.rep("*", #edit.text) or edit.text
-    local shown = (prefix .. typedText .. "_"):sub(-room)
-    c:text(x, 1, shown, black, white)
+    local shown = (prefix .. typedText .. F.caret):sub(-room)
+    c:text(x, 1, shown, edit.all and white or black, edit.all and colors.blue or white)
     c:text(x + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), colors.gray, white)
   else
     local value = note or sel > 0 and links[sel] or (url ~= HOME and url) or ""
@@ -3529,7 +3562,7 @@ local function drawHome(c, w, h)
   local field = bw - #label
   c:fill(bx, by, field, 1, " ", colors.black, colors.lightGray)
   if edit and edit.label == "Search:" then
-    c:text(bx + 1, by, (edit.text .. "_"):sub(-(field - 2)), colors.black, colors.lightGray)
+    c:text(bx + 1, by, (edit.text .. F.caret):sub(-(field - 2)), edit.all and colors.white or colors.black, edit.all and colors.blue or colors.lightGray)
   else
     c:text(bx + 1, by, (ru and "\205\224\233\242\232 \226 \232\237\242\229\240\237\229\242\229" or "Search the web"):sub(1, field - 2), colors.gray, colors.lightGray)
   end
@@ -3589,6 +3622,9 @@ end
 
 local function onDraw(_, c)
   local w, h = c:width(), c:height()
+  -- the system blink timer redraws the window while something is being typed
+  state.typing = edit ~= nil
+  F.caret = state.caretOn == false and " " or "|"
   if w - 1 ~= CW then
     CW = w - 1
     if page then layout() fetch() end
@@ -3611,7 +3647,14 @@ local function onDraw(_, c)
         if on and seg.font then
           fg, bg = seg[3] == white and colors.blue or white, seg[4] == white and colors.blue or white
         end
-        c:text(at, 1 + y, seg[1]:sub(1, CW - at + 1), fg, bg)
+        local shown, control = seg[1], seg[2] and F.controls[seg[2]]
+        if edit and edit.field and control and control.n == edit.field.n and not seg.img then
+          local typed = edit.field.kind == "password" and string.rep("*", #edit.text) or edit.text
+          shown = (typed:gsub("%s", " ") .. F.caret):sub(-#seg[1])
+          shown = shown .. string.rep(" ", #seg[1] - #shown)
+          fg, bg = edit.all and black or white, edit.all and colors.lightBlue or colors.blue
+        end
+        c:text(at, 1 + y, shown:sub(1, CW - at + 1), fg, bg)
       end
       at = at + #seg[1]
     end
@@ -3680,6 +3723,7 @@ end
 
 local function onClick(_, x, y)
   local w = CW + 1
+  state.pageAll = nil
   F.commit()
   if y == 1 then
     for _, hit in ipairs(barHits) do
@@ -3725,6 +3769,8 @@ local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b =
 
 local function onChar(_, ch)
   if url == HOME and not edit then edit = { label = "Search:", text = "" } end
+  state.pageAll = nil
+  F.replace()
   if edit then edit.text = edit.text .. ch
   elseif HOT[ch:lower()] then act(HOT[ch:lower()]) end
   return true
@@ -3732,7 +3778,8 @@ end
 
 local function onKey(_, key)
   if edit then
-    if key == keys.backspace then edit.text = edit.text:sub(1, -2)
+    if key == keys.backspace then
+      if edit.all then F.replace() else edit.text = edit.text:sub(1, -2) end
     elseif key == keys.tab then
       if edit.field then F.commit() else edit.text = edit.text .. suggestion() end
     elseif key == keys.enter and edit.field then
@@ -3779,6 +3826,46 @@ local function onKey(_, key)
 end
 
 state.menuAction = function(what) edit = nil act(what) end
+
+-- Ctrl shortcuts. Ctrl+V itself arrives as a "paste" event
+state.shortcut = function(key, copy)
+  if key == keys.a then
+    if edit then edit.all = true
+    else state.pageAll, note = true, "Page selected, Ctrl+C copies it" end
+  elseif key == keys.c or key == keys.x then
+    local text
+    if edit then
+      if not (edit.field and edit.field.kind == "password") then text = edit.text end
+    elseif state.pageAll then
+      local out = {}
+      for _, row in ipairs(lines) do
+        local parts = {}
+        for _, seg in ipairs(row) do if not seg.img then parts[#parts + 1] = seg[1] end end
+        out[#out + 1] = table.concat(parts)
+      end
+      text = table.concat(out, "\n")
+    elseif url ~= HOME then text = sel > 0 and not F.controls[sel] and links[sel] or url
+    end
+    if text and text ~= "" then
+      copy(text)
+      if key == keys.x and edit then edit.text, edit.all = "", nil end
+      if not edit then state.pageAll, note = nil, "Copied" end
+    end
+  elseif key == keys.l then
+    edit = { label = "Address:", text = url ~= HOME and url or "", all = true }
+  elseif key == keys.d then bookmark()
+  elseif key == keys.r then act("reload")
+  elseif key == keys.backspace and edit then
+    edit.text, edit.all = edit.all and "" or (edit.text:gsub("[^%s/%.]*[%s/%.]*$", "")), nil
+  elseif key ~= keys.v then return false
+  end
+  return true
+end
+
+-- typing over a selection replaces it
+function F.replace()
+  if edit and edit.all then edit.text, edit.all = "", nil end
+end
 state.can = function() return #back > 0, #fwd > 0, (pending or audio) ~= nil end
 
 return function()
@@ -3788,7 +3875,7 @@ return function()
   local win = wm.createWindow({ kind = "surf", title = "Surf", x = 1, y = 2,
     w = w, h = h, minW = 26, minH = 10, state = state,
     onDraw = onDraw, onClick = onClick, onKey = onKey, onChar = onChar,
-    onPaste = function(_, text) if url == HOME and not edit then edit = { label = "Search:", text = "" } end if edit then edit.text = edit.text .. text:gsub("[\r\n]", "") end end,
+    onPaste = function(_, text) if url == HOME and not edit then edit = { label = "Search:", text = "" } end if edit then if edit.all then edit.text, edit.all = "", nil end edit.text = edit.text .. text:gsub("[\r\n]", "") end end,
     onScroll = function(_, dir) if url ~= HOME then move(dir * 3) end end,
     onTimer = function() state.timer = nil return url == HOME end,
     onAudioEmpty = function() feed() return true end,
