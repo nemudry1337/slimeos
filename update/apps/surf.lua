@@ -1,26 +1,23 @@
--- Surf: text web browser in classic Mac style. Usage: surf [address or search words]
-local args = { ... }
-if not http then print("HTTP is disabled on this server.") return end
-
-local SEARCH = "http://frogfind.com/?q="
--- built-in CC:Tweaked libraries
-local completion = require("cc.completion")
-local strings = require("cc.strings")
-local dfpwm = require("cc.audio.dfpwm")
-local nft = require("cc.image.nft")
-local W, H = term.getSize()
-local screen = term.current()
-local win = window.create(screen, 1, 1, W, H)  -- off-screen redraw, no flicker
-local STORE, marks = ".surf.tbl", {}
+-- Surf for SlimeOS: a web browser in a system window
+local wm, screen = ...
+local function lib(name)
+  local ok, m = pcall(function() return require(name) end)
+  return ok and m or nil
+end
+local completion, strings, dfpwm, nft = lib("cc.completion"), lib("cc.strings"), lib("cc.audio.dfpwm"), lib("cc.image.nft")
+local SEARCH, STORE, HOME = "http://frogfind.com/?q=", ".surf.tbl", "surf:home"
+local FAVS = { { "FrogFind", "http://frogfind.com/" }, { "68k News", "http://68k.news/" },
+  { "CNN", "https://lite.cnn.com/" }, { "NPR", "https://text.npr.org/" } }
+local url, title, lines, links = HOME, "Surf", {}, {}
+local back, fwd, typed, marks = {}, {}, {}, {}
+local scroll, sel, CW, VIEW = 0, 0, 40, 10
+local page, pending, edit, note, audio  -- page source, request, address field, status message, sound
+local state = {}  -- SlimeOS passes sound events only to windows that are "playing"
 if fs.exists(STORE) then
   local f = fs.open(STORE, "r")
   marks = textutils.unserialize(f.readAll()) or {}
   f.close()
 end
-local TOP, VIEW, CW = 4, H - 5, W - 1  -- rows above page, page height and width
-local fwd, busy, frame = {}, false, 1
-local url, title, lines, links = "home", "Surf", {}, {}
-local scroll, sel, back, typed, running = 0, 0, {}, {}, true
 
 -- the CC font has no Cyrillic, so it is transliterated
 local RU = {}
@@ -88,9 +85,16 @@ local function resolve(base, href)
   return scheme .. "//" .. host .. "/" .. table.concat(out, "/") .. tail .. q
 end
 
+-- yield without losing the system's events
 local function pause()
-  os.queueEvent("web_yield")
-  os.pullEvent("web_yield")
+  local held = {}
+  os.queueEvent("surf_yield")
+  while true do
+    local ev = table.pack(os.pullEventRaw())
+    if ev[1] == "surf_yield" then break end
+    held[#held + 1] = ev
+  end
+  for _, ev in ipairs(held) do os.queueEvent(table.unpack(ev, 1, ev.n)) end
 end
 
 local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true, ol = true, table = true,
@@ -165,220 +169,147 @@ local function render(html, base)
   newline()
 end
 
-local function put(x, y, s, fg, bg)
-  term.setCursorPos(x, y)
-  term.setTextColor(fg or colors.black)
-  term.setBackgroundColor(bg or colors.lightGray)
-  term.write(s)
-end
-
-local function bar(y, bg) put(1, y, (" "):rep(W), colors.black, bg) end
-
-local FAVS = { { "FrogFind", "http://frogfind.com/" }, { "68k News", "http://68k.news/" },
-  { "CNN", "https://lite.cnn.com/" }, { "NPR", "https://text.npr.org/" } }
-
-local function buttons()
-  local wide = W >= 45
-  local list = {
-    { wide and "\17 Back" or "\17", "back", #back > 0 },
-    { wide and "Fwd \16" or "\16", "fwd", #fwd > 0 },
-    { wide and "Reload" or "R", "reload", url ~= "home" },
-    { wide and "Home" or "H", "home", true },
-    { wide and "Search" or "S", "search", true },
-    { wide and "Open" or "G", "open", true },
-  }
-  local x = 2
-  for _, btn in ipairs(list) do
-    btn.x = x
-    x = x + #btn[1] + (wide and 2 or 1)
-  end
-  return list
-end
-
-local function status(msg)
-  bar(H)
-  put(2, H, msg:sub(1, W - 3))
-  put(W, H, "/", colors.gray)
-end
-
-local function draw()
-  win.setVisible(false)
-  term.setCursorBlink(false)
-  -- title bar with pinstripes and close box
-  bar(1)
-  put(1, 1, ("\140"):rep(W), colors.gray)
-  put(2, 1, "\7", colors.black, colors.white)
-  local name = " " .. (title or "Surf"):sub(1, W - 16) .. " - Surf "
-  put(math.max(4, math.floor((W - #name) / 2) + 1), 1, name:sub(1, W - 5))
-  -- toolbar and throbber
-  bar(2)
-  for _, btn in ipairs(buttons()) do put(btn.x, 2, btn[1], btn[3] and colors.black or colors.gray) end
-  put(W - 2, 2, " " .. (busy and ({ "|", "/", "-", "\\" })[frame] or "S") .. " ", colors.white, colors.blue)
-  -- address bar
-  bar(3)
-  put(2, 3, "Address:")
-  local shown = url == "home" and "surf:home" or url
-  put(11, 3, (" " .. shown .. (" "):rep(W)):sub(1, W - 11), colors.black, colors.white)
-  -- favorites bar
-  bar(4)
-  local x = 2
-  for _, fav in ipairs(FAVS) do
-    if x + #fav[1] <= W then put(x, 4, fav[1], colors.blue) end
-    x = x + #fav[1] + 3
-  end
-  -- page
-  for y = 1, VIEW do
-    bar(TOP + y, colors.white)
-    term.setCursorPos(1, TOP + y)
-    for _, seg in ipairs(lines[y + scroll] or {}) do
-      local on = seg[2] and seg[2] == sel
-      term.setBackgroundColor(on and colors.blue or colors.white)
-      term.setTextColor(on and colors.white or seg[2] and colors.blue or colors.black)
-      term.write(seg[1])
-    end
-    put(W, TOP + y, "\127", colors.gray)
-  end
-  -- scroll bar
-  local max = math.max(0, #lines - VIEW)
-  put(W, TOP + 1, "\30")
-  put(W, TOP + VIEW, "\31")
-  if max > 0 and VIEW > 2 then
-    put(W, TOP + 2 + math.floor(scroll / max * (VIEW - 3) + 0.5), " ", colors.black, colors.blue)
-  end
-  status(sel > 0 and links[sel] or busy or "Done")
-  win.setVisible(true)
-end
-
-local function fetch(target)
-  for _ = 1, 6 do
-    local res, err, bad = http.get({ url = target, binary = true, redirect = false,
-      headers = { ["User-Agent"] = "Surf/1.0 (text browser)", ["Accept"] = "text/html,text/plain" } })
-    res = res or bad
-    if not res then return nil, err end
-    local head = {}
-    for k, v in pairs(res.getResponseHeaders()) do head[k:lower()] = v end
-    local code = res.getResponseCode()
-    if code >= 300 and code < 400 and head.location then
-      res.close()
-      target = resolve(target, head.location)
-      if not target then return nil, "Bad redirect" end
-    else
-      local body = res.readAll() or ""
-      res.close()
-      return body:sub(1, target:match("%.dfpwm") and 3000000 or 300000), (head["content-type"] or ""):lower(), target
-    end
-  end
-  return nil, "Too many redirects"
-end
-
-local function home()
-  url, scroll, sel = "home", 0, 0
+local function homePage()
   local saved = ""
   for _, m in ipairs(marks) do
     saved = saved .. '<p><a href="' .. m.url .. '">' .. m.title:gsub("&", "&amp;"):gsub("<", "&lt;") .. "</a></p>"
   end
   if saved ~= "" then saved = "<h2>Bookmarks</h2>" .. saved end
-  render([[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click the address bar to type an address or search words.</p>
-    <p><a href="http://frogfind.com/">FrogFind search</a></p>
-    <p><a href="http://68k.news/">68k News - headlines</a></p>
-    <p><a href="https://lite.cnn.com/">CNN Lite</a></p>
-    <p><a href="https://text.npr.org/">NPR text</a></p>
-    <p>Arrows or wheel - scroll. Tab, Enter - follow a link. Backspace - back. F - forward. R - reload. G - address. S - search. H - home. B - bookmark. P - print. Q - quit.</p>]] .. saved,
-    "http://home/")
+  return [[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click Address to type an address or search words.</p>
+    <p><a href="http://frogfind.com/">FrogFind search</a></p><p><a href="http://68k.news/">68k News</a></p>
+    <p><a href="https://lite.cnn.com/">CNN Lite</a></p><p><a href="https://text.npr.org/">NPR text</a></p>
+    <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print.</p>]] .. saved
 end
 
--- .dfpwm links play on a speaker, any key or click stops
-local function play(data)
-  local speaker = peripheral.find("speaker")
-  if not speaker then return "No speaker attached" end
-  status("Playing... press a key to stop")
-  parallel.waitForAny(function()
-    local decoder = dfpwm.make_decoder()
-    for i = 1, #data, 16384 do
-      local buffer = decoder(data:sub(i, i + 16383))
-      while not speaker.playAudio(buffer) do os.pullEvent("speaker_audio_empty") end
-    end
-    os.pullEvent("speaker_audio_empty")
-  end, function()
-    repeat
-      local ev, _, held = os.pullEvent()
-    until ev == "mouse_click" or (ev == "key" and not held)
-  end)
-  speaker.stop()
-end
-
--- .nfp and .nft links are shown as pictures
-local function picture(data, kind)
-  term.setBackgroundColor(colors.black)
-  term.clear()
-  if kind == "nft" then
-    nft.draw(nft.parse(data), 1, 1)
+-- rebuild the page, also after the window is resized
+local function layout()
+  if page.image then
+    lines, links, title = page.image, {}, "Picture"
   else
-    paintutils.drawImage(paintutils.parseImage(data), 1, 1)
+    render(page.html, page.base)
   end
-  repeat local ev = os.pullEvent() until ev == "key" or ev == "mouse_click"
 end
 
-local function load(target)
-  if target == "home" then home() return true end
-  busy = "Opening " .. target
-  draw()
-  local timer = os.startTimer(0.2)
-  local body, kind, final
-  -- spin the throbber while the page is on its way
-  parallel.waitForAny(function() body, kind, final = fetch(target) end, function()
-    while true do
-      local _, id = os.pullEvent("timer")
-      if id == timer then
-        frame = frame % 4 + 1
-        put(W - 1, 2, ({ "|", "/", "-", "\\" })[frame], colors.white, colors.blue)
-        timer = os.startTimer(0.2)
+local function show(html, base, image)
+  page = { html = html, base = base, image = image }
+  layout()
+end
+
+local function stopSound()
+  if audio then audio.speaker.stop() audio = nil end
+  state.status = nil
+end
+
+local function feed()
+  if not audio then return end
+  if not audio.buffer then
+    if audio.pos > #audio.data then audio, note, state.status = nil, nil, nil return end
+    audio.buffer = audio.decode(audio.data:sub(audio.pos, audio.pos + 16383))
+    audio.pos = audio.pos + 16384
+  end
+  if audio.speaker.playAudio(audio.buffer) then audio.buffer = nil end
+end
+
+local function picture(data, ext)
+  local rows = {}
+  if ext == "nft" and nft then
+    for y, l in ipairs(nft.parse(data)) do
+      local row = {}
+      for i = 1, #l.text do
+        row[i] = { l.text:sub(i, i), nil, colors.fromBlit(l.foreground:sub(i, i)) or colors.black,
+          colors.fromBlit(l.background:sub(i, i)) or colors.white }
       end
+      rows[y] = row
     end
-  end)
-  busy = false
-  local function fail(msg) status(msg) sleep(2) return false end
-  if not body then return fail("Error: " .. tostring(kind)) end
+  else
+    for y, l in ipairs(paintutils.parseImage(data)) do
+      local row = {}
+      for x, col in ipairs(l) do row[x] = { " ", nil, colors.black, col ~= 0 and col or colors.white } end
+      rows[y] = row
+    end
+  end
+  return rows
+end
+
+local function request(target, action, hops)
+  pending = { url = target, action = action, hops = hops or 0 }
+  note = "Opening " .. target
+  http.request({ url = target, binary = true, redirect = false,
+    headers = { ["User-Agent"] = "Surf/1.0 (text browser)", ["Accept"] = "text/html,text/plain" } })
+end
+
+-- action: nil for a new page, "back", "fwd" or "reload"
+local function navigate(target, action)
+  stopSound()
+  edit, pending, note = nil, nil, nil
+  local here = { url, scroll }
+  local function commit(final, html, image)
+    if action == "back" then fwd[#fwd + 1] = here
+    elseif action == "fwd" then back[#back + 1] = here
+    elseif action ~= "reload" then back[#back + 1] = here fwd = {} end
+    local at = 0
+    if action == "back" then at = table.remove(back)[2]
+    elseif action == "fwd" then at = table.remove(fwd)[2]
+    elseif action == "reload" then at = scroll end
+    show(html, final, image)
+    url, sel = final, 0
+    scroll = math.max(0, math.min(at, #lines - VIEW))
+  end
+  if target == HOME then commit(HOME, homePage())
+  elseif not http then note = "HTTP is disabled on this computer"
+  else request(target, commit) end
+end
+
+local function travel(list, action)
+  local item = list[#list]
+  if item then navigate(item[1], action) end
+end
+
+local function receive(body, kind, final, commit)
   local ext = final:match("^[^?]*%.(%a+)")
   ext = ext and ext:lower()
   if ext == "dfpwm" then
-    local err = play(body)
-    if err then return fail(err) end
-    return false
+    local speaker = peripheral.find("speaker")
+    if not (speaker and dfpwm) then note = "No speaker attached" return end
+    audio = { speaker = speaker, data = body, pos = 1, decode = dfpwm.make_decoder() }
+    note, state.status = "Playing... Stop to end", "playing"
+    feed()
   elseif ext == "nfp" or ext == "nft" then
-    picture(body, ext)
-    return false
+    commit(final, nil, picture(body, ext))
+  elseif kind == "" or kind:find("text") or kind:find("html") or kind:find("xml") or kind:find("json") then
+    local cp1251 = (kind .. body:sub(1, 2000):lower()):find("windows%-1251") ~= nil
+    body = decode(body:sub(1, 300000), cp1251)
+    if kind:find("text/plain") or kind:find("json") then
+      body = "<p>" .. body:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub("\n", "<br>")
+    end
+    commit(final, body)
+  else
+    note = "Cannot show " .. kind
   end
-  if not (kind == "" or kind:find("text") or kind:find("html") or kind:find("xml") or kind:find("json")) then
-    return fail("Cannot show " .. kind)
+end
+
+local function onHttp(_, event, address, res, errRes)
+  if not pending or address ~= pending.url then return false end
+  local job = pending
+  pending, note = nil, nil
+  if event ~= "http_success" then
+    res, errRes = errRes, res
+    if not res then note = "Error: " .. tostring(errRes) return true end
   end
-  local cp1251 = (kind .. body:sub(1, 2000):lower()):find("windows%-1251") ~= nil
-  body = decode(body, cp1251)
-  if kind:find("text/plain") or kind:find("json") then
-    body = "<p>" .. body:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub("\n", "<br>")
+  local head = {}
+  for k, v in pairs(res.getResponseHeaders()) do head[k:lower()] = v end
+  local code = res.getResponseCode()
+  if code >= 300 and code < 400 and head.location then
+    res.close()
+    local target = resolve(address, head.location)
+    if target and job.hops < 5 then request(target, job.action, job.hops + 1)
+    else note = "Bad redirect" end
+    return true
   end
-  render(body, final)
-  url, scroll, sel = final, 0, 0
+  local body = res.readAll() or ""
+  res.close()
+  receive(body, (head["content-type"] or ""):lower(), address, job.action)
   return true
-end
-
-local function open(target)
-  local previous = { url, scroll }
-  if load(target) then
-    back[#back + 1] = previous
-    fwd = {}
-  end
-end
-
-local function travel(from, to)
-  local item = from[#from]
-  if not item then return end
-  local here = { url, scroll }
-  if load(item[1]) then
-    from[#from] = nil
-    to[#to + 1] = here
-    scroll = item[2]
-  end
 end
 
 local function go(s)
@@ -391,76 +322,37 @@ local function go(s)
       s = SEARCH .. s:gsub("[^%w]", function(c) return string.format("%%%02X", c:byte()) end)
     end
   end
-  open(s)
-end
-
-local function ask(label)
-  bar(3)
-  put(2, 3, label)
-  term.setCursorPos(#label + 3, 3)
-  term.setBackgroundColor(colors.white)
-  term.write((" "):rep(W - #label - 3))
-  term.setCursorPos(#label + 3, 3)
-  term.setCursorBlink(true)
-  local words = {}
-  for _, f in ipairs(FAVS) do words[#words + 1] = f[2] end
-  for _, m in ipairs(marks) do words[#words + 1] = m.url end
-  for _, t in ipairs(typed) do words[#words + 1] = t end
-  local s = read(nil, typed, function(text) return completion.choice(text, words) end)
-  if s and s ~= "" then
-    typed[#typed + 1] = s
-    go(s)
-  end
-end
-
-local function move(n)
-  scroll = math.max(0, math.min(scroll + n, #lines - VIEW))
-end
-
-local function nextLink()
-  if #links == 0 then return end
-  sel = sel % #links + 1
-  for n, l in ipairs(lines) do
-    for _, seg in ipairs(l) do
-      if seg[2] == sel then
-        if n <= scroll or n > scroll + VIEW then scroll = 0 move(n - 2) end
-        return
-      end
-    end
-  end
+  navigate(s)
 end
 
 local function bookmark()
-  if url == "home" then return end
+  if url == HOME then return end
   for _, m in ipairs(marks) do
     if m.url == url then return end
   end
   marks[#marks + 1] = { url = url, title = title or url }
   local f = fs.open(STORE, "w")
-  if not f then return end
+  if not f then note = "Disk is full" return end
   f.write(textutils.serialize(marks))
   f.close()
-  status("Bookmark added")
-  sleep(1)
+  note = "Bookmark added"
 end
 
 local function printPage()
   local printer = peripheral.find("printer")
-  local function note(msg) status(msg) sleep(2) end
-  if not printer then return note("No printer attached") end
-  status("Printing...")
+  if not (printer and strings) then note = "No printer attached" return end
   local text = {}
   for _, l in ipairs(lines) do
     local row = ""
     for _, seg in ipairs(l) do row = row .. seg[1] end
     text[#text + 1] = row
   end
-  if not printer.newPage() then return note("Check paper and ink") end
+  if not printer.newPage() then note = "Check paper and ink" return end
   local pw, ph = printer.getPageSize()
   local y = 1
   for _, row in ipairs(strings.wrap(table.concat(text, "\n"), pw)) do
     if y > ph then
-      if not (printer.endPage() and printer.newPage()) then return note("Printer is full or empty") end
+      if not (printer.endPage() and printer.newPage()) then note = "Printer is full or empty" return end
       y = 1
     end
     printer.setCursorPos(1, y)
@@ -468,85 +360,187 @@ local function printPage()
     y = y + 1
   end
   printer.setPageTitle(title or "Surf")
-  note(printer.endPage() and "Printed" or "Printer output is full")
+  note = printer.endPage() and "Printed" or "Printer output is full"
+end
+
+local function suggestion()
+  if not (completion and edit and edit.text ~= "") then return "" end
+  local words = {}
+  for _, f in ipairs(FAVS) do words[#words + 1] = f[2] end
+  for _, m in ipairs(marks) do words[#words + 1] = m.url end
+  for _, t in ipairs(typed) do words[#words + 1] = t end
+  return completion.choice(edit.text, words)[1] or ""
 end
 
 local function act(what)
-  if what == "mark" then bookmark()
-  elseif what == "print" then printPage()
-  elseif what == "back" then travel(back, fwd)
-  elseif what == "fwd" then travel(fwd, back)
-  elseif what == "reload" and url ~= "home" then
-    local at = scroll
-    if load(url) then scroll = 0 move(at) end
-  elseif what == "home" then open("home")
-  elseif what == "open" then ask("Address:")
-  elseif what == "search" then ask("Search:") end
+  note = nil
+  if what == "back" then travel(back, "back")
+  elseif what == "fwd" then travel(fwd, "fwd")
+  elseif what == "reload" then
+    if pending or audio then pending = nil stopSound()
+    elseif url ~= HOME then navigate(url, "reload") end
+  elseif what == "home" then navigate(HOME)
+  elseif what == "open" then edit = { label = "Address:", text = "" }
+  elseif what == "search" then edit = { label = "Search:", text = "" }
+  elseif what == "mark" then bookmark()
+  elseif what == "print" then printPage() end
 end
 
-local function click(x, y)
+local function buttons(w)
+  local wide = w >= 40
+  local list = {
+    { wide and "\17Back" or "\17", "back", #back > 0 },
+    { wide and "Fwd\16" or "\16", "fwd", #fwd > 0 },
+    { (pending or audio) and (wide and "Stop" or "x") or (wide and "Reload" or "R"), "reload", true },
+    { wide and "Home" or "H", "home", true },
+    { wide and "Search" or "S", "search", true },
+  }
+  local x = 2
+  for _, btn in ipairs(list) do
+    btn.x = x
+    x = x + #btn[1] + (wide and 2 or 1)
+  end
+  return list
+end
+
+local function move(n)
+  scroll = math.max(0, math.min(scroll + n, #lines - VIEW))
+end
+
+local function onDraw(_, c)
+  local w, h = c:width(), c:height()
+  if w - 1 ~= CW then
+    CW = w - 1
+    if page then layout() end
+  end
+  VIEW = math.max(1, h - 4)
+  move(0)
+  local gray, white, black = colors.lightGray, colors.white, colors.black
+  c:fill(1, 1, w, 3, " ", black, gray)
+  for _, btn in ipairs(buttons(w)) do c:text(btn.x, 1, btn[1], btn[3] and black or colors.gray, gray) end
+  c:text(w - 2, 1, pending and " * " or " S ", white, colors.blue)
+  local label = edit and edit.label or "Address:"
+  c:text(1, 2, label, black, gray)
+  local room = math.max(1, w - #label - 1)
+  c:fill(#label + 2, 2, room, 1, " ", black, white)
+  if edit then
+    local shown = (edit.text .. "_"):sub(-room)
+    c:text(#label + 2, 2, shown, black, white)
+    c:text(#label + 2 + #shown, 2, suggestion():sub(1, math.max(0, room - #shown)), gray, white)
+  else
+    c:text(#label + 2, 2, url:sub(1, room), black, white)
+  end
+  local x = 2
+  for _, fav in ipairs(FAVS) do
+    if x + #fav[1] <= w then c:text(x, 3, fav[1], colors.blue, gray) end
+    x = x + #fav[1] + 2
+  end
+  c:fill(1, 4, w, VIEW, " ", black, white)
+  for y = 1, VIEW do
+    local at = 1
+    for _, seg in ipairs(lines[y + scroll] or {}) do
+      local on = seg[2] and seg[2] == sel
+      if at <= CW then
+        c:text(at, 3 + y, seg[1]:sub(1, CW - at + 1), on and white or seg[3] or seg[2] and colors.blue or black,
+          on and colors.blue or seg[4] or white)
+      end
+      at = at + #seg[1]
+    end
+  end
+  c:fill(w, 4, 1, VIEW, "\127", colors.gray, white)
+  c:text(w, 4, "\30", black, gray)
+  c:text(w, 3 + VIEW, "\31", black, gray)
+  local max = math.max(0, #lines - VIEW)
+  if max > 0 and VIEW > 2 then
+    c:text(w, 5 + math.floor(scroll / max * (VIEW - 3) + 0.5), " ", black, colors.blue)
+  end
+  c:fill(1, h, w, 1, " ", black, gray)
+  c:text(2, h, (note or sel > 0 and links[sel] or "Done"):sub(1, w - 2), black, gray)
+end
+
+local function onClick(_, x, y)
+  local w = CW + 1
+  if y == 2 then
+    if not edit then act("open") end
+    return
+  end
+  edit = nil
   if y == 1 then
-    if x <= 3 then running = false end
-  elseif y == 2 then
-    for _, btn in ipairs(buttons()) do
+    for _, btn in ipairs(buttons(w)) do
       if x >= btn.x and x < btn.x + #btn[1] then act(btn[2]) return end
     end
-  elseif y == 3 then act("open")
-  elseif y == 4 then
+  elseif y == 3 then
     local at = 2
     for _, fav in ipairs(FAVS) do
-      if x >= at and x < at + #fav[1] then open(fav[2]) return end
-      at = at + #fav[1] + 3
+      if x >= at and x < at + #fav[1] then navigate(fav[2]) return end
+      at = at + #fav[1] + 2
     end
-  elseif y < H then
-    local row = y - TOP
-    if x == W then
+  elseif y <= 3 + VIEW then
+    local row = y - 3
+    if x == w then
       if row == 1 then move(-1) elseif row == VIEW then move(1)
       else move(row <= VIEW / 2 and -VIEW or VIEW) end
       return
     end
     local at = 0
     for _, seg in ipairs(lines[row + scroll] or {}) do
-      if x > at and x <= at + #seg[1] and seg[2] then open(links[seg[2]]) return end
+      if x > at and x <= at + #seg[1] and seg[2] then navigate(links[seg[2]]) return end
       at = at + #seg[1]
     end
   end
 end
 
--- letter keys act on release, so the letter is not typed into the input field
-local HOT = { [keys.g] = "open", [keys.s] = "search", [keys.h] = "home", [keys.f] = "fwd", [keys.r] = "reload", [keys.b] = "mark", [keys.p] = "print" }
+local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print" }
 
-local function main()
-home()
-if args[1] then go(table.concat(args, " ")) end
-while running do
-  draw()
-  local ev, a, b, c = os.pullEvent()
-  if ev == "mouse_scroll" then move(a * 3)
-  elseif ev == "mouse_click" then click(b, c)
-  elseif ev == "key_up" then
-    if a == keys.q then running = false elseif HOT[a] then act(HOT[a]) end
-  elseif ev == "key" then
-    if a == keys.up then move(-1)
-    elseif a == keys.down then move(1)
-    elseif a == keys.pageUp then move(-VIEW)
-    elseif a == keys.pageDown or a == keys.space then move(VIEW)
-    elseif a == keys.backspace then act("back")
-    elseif a == keys.tab then nextLink()
-    elseif a == keys.enter and links[sel] then open(links[sel]) end
-  elseif ev == "term_resize" then
-    W, H = screen.getSize()
-    VIEW, CW = H - 5, W - 1
-    win.reposition(1, 1, W, H)
+local function onChar(_, ch)
+  if edit then edit.text = edit.text .. ch
+  elseif HOT[ch:lower()] then act(HOT[ch:lower()]) end
+  return true
+end
+
+local function onKey(_, key)
+  if edit then
+    if key == keys.backspace then edit.text = edit.text:sub(1, -2)
+    elseif key == keys.tab then edit.text = edit.text .. suggestion()
+    elseif key == keys.enter then
+      local text, search = edit.text, edit.label == "Search:"
+      edit = nil
+      if text ~= "" then
+        typed[#typed + 1] = text
+        if search then
+          navigate(SEARCH .. text:gsub("[^%w]", function(c) return string.format("%%%02X", c:byte()) end))
+        else go(text) end
+      end
+    else return false end
+    return true
   end
-end
+  if key == keys.up then move(-1)
+  elseif key == keys.down then move(1)
+  elseif key == keys.pageUp then move(-VIEW)
+  elseif key == keys.pageDown then move(VIEW)
+  elseif key == keys.backspace then act("back")
+  elseif key == keys.tab and #links > 0 then
+    sel = sel % #links + 1
+    for n, l in ipairs(lines) do
+      for _, seg in ipairs(l) do
+        if seg[2] == sel and (n <= scroll or n > scroll + VIEW) then scroll = 0 move(n - 2) end
+      end
+    end
+  elseif key == keys.enter and links[sel] then navigate(links[sel])
+  else return false end
+  return true
 end
 
-term.redirect(win)
-local ok, err = pcall(main)
-term.redirect(screen)
-term.setBackgroundColor(colors.black)
-term.setTextColor(colors.white)
-term.clear()
-term.setCursorPos(1, 1)
-if not ok and err ~= "Terminated" then printError(err) end
+return function()
+  if wm.focus("surf") then return end
+  local w, h = math.min(screen.w, 49), math.max(10, screen.h - 1)
+  show(homePage(), HOME)
+  local win = wm.createWindow({ kind = "surf", title = "Surf", x = math.floor((screen.w - w) / 2) + 1, y = 2,
+    w = w, h = h, minW = 26, minH = 10, state = state,
+    onDraw = onDraw, onClick = onClick, onKey = onKey, onChar = onChar,
+    onPaste = function(_, text) if edit then edit.text = edit.text .. text:gsub("[\r\n]", "") end end,
+    onScroll = function(_, dir) move(dir * 3) end,
+    onAudioEmpty = function() feed() return true end,
+    onClose = stopSound })
+  win.onHttp = onHttp
+end
