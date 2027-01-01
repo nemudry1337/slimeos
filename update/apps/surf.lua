@@ -2119,7 +2119,8 @@ local function latin(s)
 end
 
 -- one line of text segments becomes two rows of teletext characters
-local function bigRows(line, cols)
+local function bigRows(line, cols, colour, back)
+  back = back or colors.white
   local pix, linkAt, plain, x = { {}, {}, {}, {}, {} }, {}, "", 0
   for _, seg in ipairs(line) do
     plain = plain .. latin(seg[1])
@@ -2140,7 +2141,8 @@ local function bigRows(line, cols)
   for cy = 0, 1 do
     for cx = 0, math.min(cols, math.ceil(x / 2)) - 1 do
       local link = linkAt[cx * 2] or linkAt[cx * 2 + 1]
-      local ink = link and colors.blue or colors.black
+      local ink = link and (back == colors.blue and colors.lightBlue or colors.blue) or colour or colors.black
+      if ink == back then ink = back == colors.black and colors.white or colors.black end
       local function lit(n)
         local row = pix[cy * 3 + math.floor(n / 2) + 1]
         return row ~= nil and row[cx * 2 + n % 2] == true
@@ -2149,8 +2151,8 @@ local function bigRows(line, cols)
       for n = 0, 4 do
         if lit(n) ~= last then bits = bits + 2 ^ n end
       end
-      rows[cy + 1][cx + 1] = { string.char(128 + bits), link, last and colors.white or ink,
-        last and ink or colors.white, img = true, font = true }
+      rows[cy + 1][cx + 1] = { string.char(128 + bits), link, last and back or ink,
+        last and ink or back, img = true, font = true }
     end
   end
   if rows[1][1] then rows[1][1].plain = plain end
@@ -2248,12 +2250,27 @@ local function u32(s, i)
 end
 
 local PAL
+local theme, themed = nil, false  -- the site's own colours, kept in the magenta and pink slots
+local saved, applied, surfWin = {}, nil, nil
+local function applyTheme(on)
+  local want = on and theme or nil
+  if want == applied or not term.setPaletteColor then return end
+  for slot, part in pairs({ [colors.magenta] = "brand", [colors.pink] = "link" }) do
+    saved[slot] = saved[slot] or { term.getPaletteColor(slot) }
+    local c = want and want[part]
+    if c then term.setPaletteColor(slot, c[1] / 255, c[2] / 255, c[3] / 255)
+    else term.setPaletteColor(slot, saved[slot][1], saved[slot][2], saved[slot][3]) end
+  end
+  applied = want
+end
 local function nearest(r, g, b)
   if not PAL then
     PAL = {}
     for n = 0, 15 do
-      local pr, pg, pb = term.nativePaletteColor(2 ^ n)
-      PAL[#PAL + 1] = { 2 ^ n, pr * 255, pg * 255, pb * 255 }
+      if not (themed and (2 ^ n == colors.magenta or 2 ^ n == colors.pink)) then
+        local pr, pg, pb = term.nativePaletteColor(2 ^ n)
+        PAL[#PAL + 1] = { 2 ^ n, pr * 255, pg * 255, pb * 255 }
+      end
     end
   end
   local best, col = math.huge, 1
@@ -2326,17 +2343,56 @@ local function png(data)
           if kind == 4 then alpha = row[i + 1] end
         end
       end
-      local col = colors.white
-      if alpha >= 128 then
-        local key = r * 65536 + g * 256 + b
-        col = cache[key]
-        if not col then col = nearest(r, g, b) cache[key] = col end
-      end
+      local col = 16777215
+      if alpha >= 128 then col = math.floor(r) * 65536 + math.floor(g) * 256 + math.floor(b) end
       out[#out + 1] = col
     end
     if y % 32 == 0 then pause() end
   end
-  return { w = w, h = h, pixels = out }
+  return { w = w, h = h, pixels = out, rgb = true }
+end
+
+-- shrink a true-colour picture by averaging, then dither it to the 16 screen colours
+local function dithered(img, pw, ph)
+  if img.grid and img.gridW == pw and img.gridT == themed then return img.grid end
+  nearest(0, 0, 0)
+  local rgbOf = {}
+  for _, p in ipairs(PAL) do rgbOf[p[1]] = p end
+  local grid, err, nextErr = {}, {}, {}
+  local function clamp(v) return v < 0 and 0 or v > 255 and 255 or v end
+  for y = 0, ph - 1 do
+    local y0 = math.floor(y * img.h / ph)
+    local y1 = math.max(y0, math.floor((y + 1) * img.h / ph) - 1)
+    for x = 0, pw - 1 do
+      local x0 = math.floor(x * img.w / pw)
+      local x1 = math.max(x0, math.floor((x + 1) * img.w / pw) - 1)
+      local r, g, b, n = 0, 0, 0, 0
+      for sy = y0, y1, math.max(1, math.floor((y1 - y0 + 1) / 3)) do
+        for sx = x0, x1, math.max(1, math.floor((x1 - x0 + 1) / 3)) do
+          local v = img.pixels[sy * img.w + sx + 1] or 16777215
+          r, g, b, n = r + math.floor(v / 65536), g + math.floor(v / 256) % 256, b + v % 256, n + 1
+        end
+      end
+      local e = err[x] or { 0, 0, 0 }
+      r, g, b = clamp(r / n + e[1]), clamp(g / n + e[2]), clamp(b / n + e[3])
+      local col = nearest(r, g, b)
+      grid[y * pw + x] = col
+      local p = rgbOf[col]
+      local dr, dg, db = (r - p[2]) * 0.75, (g - p[3]) * 0.75, (b - p[4]) * 0.75
+      local function spread(t, at, part)
+        if at < 0 or at >= pw then return end
+        local c = t[at] or { 0, 0, 0 }
+        c[1], c[2], c[3] = c[1] + dr * part, c[2] + dg * part, c[3] + db * part
+        t[at] = c
+      end
+      spread(err, x + 1, 7 / 16) spread(nextErr, x - 1, 3 / 16)
+      spread(nextErr, x, 5 / 16) spread(nextErr, x + 1, 1 / 16)
+    end
+    err, nextErr = nextErr, {}
+    if y % 16 == 15 then pause() end
+  end
+  img.grid, img.gridW, img.gridT = grid, pw, themed
+  return grid
 end
 
 -- turn a picture into page lines no wider than cols characters
@@ -2352,8 +2408,19 @@ local function cells(img, cols, link)
   end
   local pw = math.min(img.w, cols * 2)
   local ph = math.max(1, math.floor(img.h * pw / img.w + 0.5))
+  local grid = img.rgb and dithered(img, pw, ph)
+  local function apart(a, b)
+    local p, q
+    for _, e in ipairs(PAL or {}) do
+      if e[1] == a then p = e end
+      if e[1] == b then q = e end
+    end
+    if not (p and q) then return a == b and 0 or 1 end
+    return (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2 + (p[4] - q[4]) ^ 2
+  end
   local function pixel(x, y)
     if x >= pw or y >= ph then return colors.white end
+    if grid then return grid[y * pw + x] end
     local sx = math.floor((x + 0.5) * img.w / pw)
     local sy = math.floor((y + 0.5) * img.h / ph)
     return img.pixels[sy * img.w + sx + 1] or colors.white
@@ -2377,7 +2444,7 @@ local function cells(img, cols, link)
       local other = last == one and two or one
       local bits = 0
       for n = 1, 5 do
-        if other ~= last and px[n] == other then bits = bits + 2 ^ (n - 1) end
+        if other ~= last and (px[n] == other or (px[n] ~= last and apart(px[n], other) < apart(px[n], last))) then bits = bits + 2 ^ (n - 1) end
       end
       row[cx + 1] = { string.char(128 + bits), link, other, last, img = true }
     end
@@ -2414,6 +2481,14 @@ local function picture(data, ext)
 end
 
 local KIND = { png = true, nfp = true, nft = true }
+-- formats Surf cannot decode are converted to a small PNG by the free wsrv.nl service
+local CONVERT = { png = true, jpg = true, jpeg = true, webp = true, gif = true }
+local PROXY = "https://wsrv.nl/?url="
+local function converted(address)
+  local encoded = address:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)
+  local wide = math.max(100, math.min(200, (term.getSize()) * 2))
+  return PROXY .. encoded .. "&w=" .. wide .. "&h=150&fit=inside&we&output=png"
+end
 local function extension(address)
   local e = address:match("^[^?]*%.(%a+)")
   return e and e:lower()
@@ -2427,7 +2502,7 @@ CSS.names = { black = {0,0,0}, white = {255,255,255}, red = {220,40,40}, green =
   yellow = {255,230,0}, orange = {255,165,0}, gray = {128,128,128}, grey = {128,128,128}, silver = {192,192,192},
   purple = {128,0,128}, navy = {0,0,128}, maroon = {128,0,0}, teal = {0,128,128}, aqua = {0,255,255},
   lime = {0,255,0}, pink = {255,192,203}, brown = {139,69,19} }
-function CSS.color(v)
+function CSS.rgb(v)
   if not v then return nil end
   v = v:lower()
   local r, g, b
@@ -2444,13 +2519,17 @@ function CSS.color(v)
       r, g, b = n[1], n[2], n[3]
     end
   end
-  return nearest(tonumber(r), tonumber(g), tonumber(b))
+  return { tonumber(r), tonumber(g), tonumber(b) }
+end
+function CSS.color(v)
+  local c = CSS.rgb(v)
+  if c then return nearest(c[1], c[2], c[3]) end
 end
 function CSS.declarations(body, into)
   for key, value in body:gmatch("([%a%-]+)%s*:%s*([^;]+)") do
     key, value = key:lower(), value:lower()
-    if key == "color" then into.fg = CSS.color(value) or into.fg
-    elseif key == "background-color" or key == "background" then into.bg = CSS.color(value) or into.bg
+    if key == "color" then into.fg = CSS.color(value) or into.fg into.rawfg = CSS.rgb(value) or into.rawfg
+    elseif key == "background-color" or key == "background" then into.bg = CSS.color(value) or into.bg into.rawbg = CSS.rgb(value) or into.rawbg
     elseif key == "text-align" then into.center = value:find("center") ~= nil
     elseif key == "display" then into.hidden = value:find("none") ~= nil
     elseif key == "visibility" then into.hidden = value:find("hidden") ~= nil end
@@ -2495,10 +2574,14 @@ function CSS.style(rules, tag, attr, parent)
   own.bg = own.bg or CSS.color(CSS.attr(low, "bgcolor"))
   if tag == "body" then own.fg = own.fg or CSS.color(CSS.attr(low, "text")) end
   if (" " .. low .. " "):find("%shidden[%s=/]") then own.hidden = true end
+  if themed then
+    local swap = { [colors.magenta] = colors.purple, [colors.pink] = colors.red }
+    own.fg, own.bg = swap[own.fg] or own.fg, swap[own.bg] or own.bg
+  end
   local center = own.center
   if center == nil then center = parent.center end
   return { tag = tag, fg = own.fg or parent.fg, bg = own.bg or parent.bg, own = own.bg,
-    center = center, hidden = parent.hidden or own.hidden }
+    center = center, heading = parent.heading, hidden = parent.hidden or own.hidden }
 end
 
 local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true, ol = true, table = true,
@@ -2507,6 +2590,38 @@ local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true
   center = true, main = true, aside = true, caption = true }
 local VOID = { br = true, img = true, hr = true, input = true, meta = true, link = true, area = true,
   base = true, col = true, embed = true, source = true, track = true, wbr = true }
+
+-- reading mode: only the article, without menus, adverts and footers
+local reading = false
+local JUNK = {}
+for word in ("ad ads advert advertisement banner menu navbar navigation sidebar footer cookie cookies promo " ..
+  "share sharing social comment comments related popup subscribe newsletter breadcrumb breadcrumbs widget"):gmatch("%a+") do
+  JUNK[word] = true
+end
+local function anyCase(tag) return (tag:gsub("%a", function(c) return "[" .. c .. c:upper() .. "]" end)) end
+local function article(html)
+  local heading = html:match("<" .. anyCase("h1") .. "[%s>].-</" .. anyCase("h1") .. "%s*>")
+  for _, t in ipairs({ "nav", "footer", "aside", "form", "button", "iframe", "noscript", "select" }) do
+    local any = anyCase(t)
+    html = html:gsub("<" .. any .. "[%s>].-</" .. any .. "%s*>", " ")
+    pause()
+  end
+  local header = anyCase("header")
+  html = html:gsub("<" .. header .. "[%s>].-</" .. header .. "%s*>", function(part)
+    if not part:find("<[Hh]1") then return " " end
+  end)
+  local best = html:match("<" .. anyCase("main") .. "[%s>].*</" .. anyCase("main") .. "%s*>")
+  if not best then
+    for part in html:gmatch("<" .. anyCase("article") .. "[%s>].-</" .. anyCase("article") .. "%s*>") do
+      if not best or #part > #best then best = part end
+    end
+  end
+  if best and #best:gsub("<[^>]*>", "") > 300 then
+    if heading and not best:find("<[Hh]1") then best = heading .. best end
+    return best
+  end
+  return html
+end
 
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
@@ -2537,10 +2652,27 @@ local function render(html, base)
     pause()
   end
 
+  -- the site's header and link colours
+  local function vivid(c) return c and c[1] + c[2] + c[3] < 660 and c or nil end
+  local brand, linkColour
+  for meta in html:gmatch("<[Mm][Ee][Tt][Aa]%s[^>]*>") do
+    if (CSS.attr(meta, "name") or ""):lower() == "theme-color" then brand = vivid(CSS.rgb(CSS.attr(meta, "content"))) end
+  end
+  for _, key in ipairs({ "header", "nav", "#header", ".header", ".navbar", "#masthead" }) do
+    brand = brand or vivid(rules[key] and rules[key].rawbg)
+  end
+  linkColour = vivid(rules.a and rules.a.rawfg)
+  theme = (brand or linkColour) and { brand = brand, link = linkColour } or nil
+  themed, PAL = theme ~= nil, nil
+  local brandInk = brand and (brand[1] * 3 + brand[2] * 6 + brand[3] > 1400 and colors.black or colors.white)
+  if reading then
+    html = article(html)
+    theme, themed, brand, linkColour = nil, false, nil, nil
+  end
   local root = CSS.style(rules, "html", "", {})
   local bodyTag = html:match("<[Bb][Oo][Dd][Yy]([^>]*)>") or ""
   local top = CSS.style(rules, "body", bodyTag, root)
-  paper = not big and top.bg or nil
+  paper = not big and not reading and top.bg or nil
   local dark = paper == colors.black or paper == colors.gray or paper == colors.blue
     or paper == colors.brown or paper == colors.purple or paper == colors.green
   root.bg, root.fg = paper, dark and colors.white or nil
@@ -2552,6 +2684,7 @@ local function render(html, base)
     local back = bg or colors.white
     if not fg and isLink and (back == colors.blue or back == colors.black or back == colors.gray) then fg = colors.lightBlue end
     if not fg and (back == colors.black or back == colors.blue or back == colors.gray) then fg = colors.white end
+    if not fg and isLink and linkColour and back == colors.white then fg = colors.pink end
     if fg == back then fg = back == colors.black and colors.white or colors.black end
     return fg
   end
@@ -2559,6 +2692,19 @@ local function render(html, base)
   local function put(segments, style)
     if big then
       for _, row in ipairs(bigRows(segments, CW)) do lines[#lines + 1] = row end
+      return
+    end
+    if segments.wide then
+      local rows = bigRows(segments, CW, segments[1] and segments[1][3], style.bg)
+      for _, row in ipairs(rows) do
+        local used = #row
+        local left = style.center and math.max(0, math.floor((CW - used) / 2)) or 0
+        if left > 0 then table.insert(row, 1, { string.rep(" ", left), nil, nil, style.bg }) end
+        if style.bg and style.bg ~= paper and CW > used + left then
+          row[#row + 1] = { string.rep(" ", CW - used - left), nil, nil, style.bg }
+        end
+        lines[#lines + 1] = row
+      end
       return
     end
     local used = 0
@@ -2585,6 +2731,11 @@ local function render(html, base)
     local seg = { word, link, ink(st.fg, st.bg, link), st.bg }
     if st.button then seg[3], seg[4] = colors.black, colors.lightGray end
     if cell then cell[#cell + 1] = seg space = false return end
+    -- Windows-1251 Cyrillic has no pixel glyphs, so such headings stay small
+    local wide = st.heading and not big and not word:find("[\160-\255]")
+    if x > 0 and (line.wide or false) ~= (wide or false) then newline() end
+    local size, limit, gapWidth = size, limit, gapWidth
+    if wide then size, limit, gapWidth = width, CW * 2, 3 end
     local gap = (space and x > 0) and gapWidth or 0
     if x + gap + size(word) > limit then newline() gap = 0 end
     if x == 0 then lineStyle = st end
@@ -2596,13 +2747,25 @@ local function render(html, base)
     while size(word) > limit do
       local n = #word - 1
       while n > 1 and size(word:sub(1, n)) > limit do n = n - 1 end
-      put({ { word:sub(1, n), link, seg[3], seg[4] } }, st)
+      put({ { word:sub(1, n), link, seg[3], seg[4] }, wide = wide }, st)
       word = word:sub(n + 1)
     end
     seg[1] = word
+    line.wide = wide or nil
     line[#line + 1] = seg
     x = x + size(word)
     space = false
+  end
+  local function edge(left)
+    if big or now().hidden then return end
+    local seg = { "\149", link, left and colors.gray or colors.lightGray, left and colors.lightGray or colors.gray, img = true }
+    if cell then cell[#cell + 1] = seg return end
+    if x + 2 > limit then newline() end
+    if left and space and x > 0 then line[#line + 1] = { " ", nil, nil, now().bg } x = x + 1 end
+    if x == 0 then lineStyle = now() end
+    line[#line + 1] = seg
+    x = x + 1
+    space = not left
   end
   local function text(s)
     if now().hidden then return end
@@ -2721,10 +2884,30 @@ local function render(html, base)
           local st = CSS.style(rules, tag, attr, now())
           if tag == "button" then st.button = true end
           if tag == "h1" and not st.own then st.bg, st.fg = colors.blue, colors.white end
+          if tag == "h1" or tag == "h2" then st.heading = true end
+          if not st.own and not paper and (tag == "nav" or tag == "header" or tag == "pre" or tag == "blockquote") then
+            st.bg = colors.lightGray
+          end
           if (tag == "h2" or tag == "h3") and st.fg == now().fg then st.fg = colors.purple end
+          if brand and (tag == "header" or tag == "nav" or tag == "h1") then
+            st.bg, st.fg, st.own = colors.magenta, brandInk, colors.magenta
+          end
+          if reading then
+            -- the site's colours are dropped; blocks that look like clutter are hidden
+            if tag ~= "h1" then st.fg, st.bg, st.own = now().fg, now().bg, nil end
+            st.center = false
+            if tag ~= "body" and tag ~= "article" and tag ~= "main" then
+              local names = (CSS.attr(attr, "class") or "") .. " " .. (CSS.attr(attr, "id") or "")
+              for word in names:lower():gmatch("%a+") do
+                if JUNK[word] then st.hidden = true break end
+              end
+            end
+          end
           stack[#stack + 1] = st
+          if tag == "button" then edge(true) space = false end
         end
       elseif not opening then
+        if tag == "button" and now().tag == "button" then edge(false) end
         for i = #stack, 2, -1 do
           if stack[i].tag == tag then
             for j = #stack, i, -1 do stack[j] = nil end
@@ -2746,7 +2929,7 @@ local function render(html, base)
       add("*") space = true
     elseif tag == "hr" and not now().hidden and not cell then
       newline()
-      lines[#lines + 1] = { { string.rep("-", CW), nil, colors.lightGray, paper } }
+      lines[#lines + 1] = { { string.rep("\140", CW), nil, colors.lightGray, paper or colors.white, img = true } }
     elseif tag == "input" and not now().hidden then
       local kind = (CSS.attr(attr, "type") or "text"):lower()
       local value = CSS.attr(attr, "value") or ""
@@ -2756,9 +2939,12 @@ local function render(html, base)
           st.button = true
           stack[#stack + 1] = st
           space = true
+          edge(true)
+          space = false
           if kind == "submit" or kind == "button" then text(value ~= "" and value or "OK")
           elseif kind == "checkbox" or kind == "radio" then add("[ ]")
           else add(value ~= "" and entities(value) or "________") end
+          edge(false)
           stack[#stack] = nil
           space = true
         end
@@ -2768,11 +2954,13 @@ local function render(html, base)
       local src = CSS.attr(attr, "src")
       local target = src and resolve(base, entities(src))
       local ext = target and extension(target)
+      if ext and CONVERT[ext] then target, ext = converted(target), "png" end
       local img = target and images[target]
       if img and img.pixels or img and img.rows then
         if not cell then
           newline()
           for _, row in ipairs(cells(img, CW, link)) do
+            for _, seg in ipairs(row) do seg.pic = img end
             if now().center and #row < CW then
               table.insert(row, 1, { string.rep(" ", math.floor((CW - #row) / 2)), nil, nil, now().bg })
             end
@@ -2792,6 +2980,21 @@ local function render(html, base)
   newline()
 end
 
+local RECENT, recent = ".surf.recent", {}
+if fs.exists(RECENT) then
+  local f = fs.open(RECENT, "r")
+  recent = textutils.unserialize(f.readAll()) or {}
+  f.close()
+end
+local function remember(address, name)
+  if address == HOME then return end
+  for i = #recent, 1, -1 do if recent[i].url == address then table.remove(recent, i) end end
+  table.insert(recent, 1, { url = address, title = name or address })
+  recent[7] = nil
+  local f = fs.open(RECENT, "w")
+  if f then f.write(textutils.serialize(recent)) f.close() end
+end
+
 local function homePage()
   local saved = ""
   for _, m in ipairs(marks) do
@@ -2799,15 +3002,29 @@ local function homePage()
   end
   if saved ~= "" then saved = "<h2>Bookmarks</h2>" .. saved end
   return [[<title>Welcome</title><h1>Welcome to Surf</h1><p>Click Address to type, or open the Surf menu at the top of the screen.</p>
-    <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print, T translit.</p>]] .. saved
+    <p>G address, S search, H home, R reload, F forward, Backspace back, B bookmark, P print, T translit, V picture, M reading mode.</p>]] .. saved
 end
 
 -- rebuild the page, also after the window is resized
 local function layout()
   if page.image then
+    theme, themed, PAL = nil, false, nil
     lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
+    for _, row in ipairs(lines) do for _, seg in ipairs(row) do seg.pic = page.image end end
   else
     render(page.html, page.base)
+    if reading and url ~= HOME then
+      local shown = 0
+      for _, row in ipairs(lines) do
+        for _, seg in ipairs(row) do shown = shown + #(seg[1]:gsub("%s", "")) end
+      end
+      if shown < 200 then  -- nothing like an article here, so show the whole page
+        reading = false
+        render(page.html, page.base)
+        reading = true
+        note = "No article found"
+      end
+    end
   end
 end
 
@@ -2854,7 +3071,8 @@ local function pictureArrived(ok, res)
     if sheets[address] then
       img = body and { css = body:sub(1, 60000) } or false
     elseif body and #body <= 400000 then
-      local good, decoded = pcall(picture, body, extension(address))
+      local kind = address:sub(1, #PROXY) == PROXY and "png" or extension(address)
+      local good, decoded = pcall(picture, body, kind)
       img = good and decoded or false
     end
   end
@@ -2887,6 +3105,7 @@ local function navigate(target, action)
     show(html, final, image)
     fetch()
     url, sel = final, 0
+    if not action then remember(final, title) end
     scroll = math.max(0, math.min(at, #lines - VIEW))
   end
   if target == HOME then commit(HOME, homePage())
@@ -2902,6 +3121,12 @@ end
 local function receive(body, kind, final, commit)
   local ext = final:match("^[^?]*%.(%a+)")
   ext = ext and ext:lower()
+  if final:sub(1, #PROXY) == PROXY then
+    ext = "png"
+  elseif CONVERT[ext] then  -- a link straight to a photo
+    request(converted(final), function(_, html, image) commit(final, html, image) end)
+    return
+  end
   if ext == "dfpwm" then
     local speaker = peripheral.find("speaker")
     if not (speaker and dfpwm) then note = "No speaker attached" return end
@@ -3024,6 +3249,44 @@ local function suggestion()
   return completion.choice(edit.text, words)[1] or ""
 end
 
+-- one picture over the whole screen; any click or key returns to the page
+local function viewPicture(img)
+  local tw, th = term.getSize()
+  local cols = tw
+  if img.pixels then cols = math.max(1, math.min(tw, math.floor(th * 3 * img.w / img.h / 2))) end
+  local rows = cells(img, cols)
+  term.setBackgroundColor(colors.black)
+  term.clear()
+  local top = math.max(0, math.floor((th - #rows) / 2))
+  for y = 1, math.min(#rows, th) do
+    local text, fg, bg = {}, {}, {}
+    for x, seg in ipairs(rows[y]) do
+      text[x], fg[x], bg[x] = seg[1], colors.toBlit(seg[3] or colors.black), colors.toBlit(seg[4] or colors.white)
+    end
+    term.setCursorPos(math.floor((tw - #text) / 2) + 1, top + y)
+    term.blit(table.concat(text), table.concat(fg), table.concat(bg))
+  end
+  local later = {}
+  while true do
+    local e = { os.pullEventRaw() }
+    if e[1] == "mouse_click" or e[1] == "key" or e[1] == "terminate" or e[1] == "term_resize" then
+      if e[1] == "term_resize" then later[#later + 1] = e end
+      break
+    end
+    if e[1] ~= "mouse_up" and e[1] ~= "mouse_drag" and e[1] ~= "char" and e[1] ~= "key_up" then later[#later + 1] = e end
+  end
+  for _, e in ipairs(later) do os.queueEvent(table.unpack(e)) end
+  screen.prev = {}  -- repaint everything
+end
+local function firstPicture()
+  for y = scroll + 1, scroll + VIEW do
+    for _, seg in ipairs(lines[y] or {}) do
+      if seg.pic then return viewPicture(seg.pic) end
+    end
+  end
+  note = "No picture on screen"
+end
+
 local function act(what)
   note = nil
   if what == "back" then travel(back, "back")
@@ -3036,6 +3299,12 @@ local function act(what)
   elseif what == "search" then edit = { label = "Search:", text = "" }
   elseif what == "mark" then bookmark()
   elseif what == "print" then printPage()
+  elseif what == "view" then firstPicture()
+  elseif what == "read" and url ~= HOME then
+    reading = not reading
+    state.reading = reading
+    scroll, sel = 0, 0
+    if page then layout() fetch() end
   elseif what == "lang" then
     russian = not russian
     if url == HOME then navigate(HOME, "reload") else navigate(url, "reload") end
@@ -3111,46 +3380,109 @@ local function newLogo(w, h)
   end }
 end
 
+local barHits = {}
+-- back, forward, reload/stop, home, bookmark, then the address field
+local function drawBar(c, w)
+  barHits = {}
+  local gray, white, black = colors.lightGray, colors.white, colors.black
+  c:fill(1, 1, w, 1, " ", black, gray)
+  local bw, x = w >= 36 and 3 or 2, 1
+  local marked = false
+  for _, m in ipairs(marks) do if m.url == url then marked = true end end
+  local busy = pending or audio
+  for _, b in ipairs({
+    { "\27", "back", #back > 0 }, { "\26", "fwd", #fwd > 0 },
+    { busy and "X" or "R", "reload", busy or url ~= HOME },
+    { "H", "home", url ~= HOME }, { "*", "mark", url ~= HOME }, { "\22", "read", url ~= HOME },
+  }) do
+    local bg = (b[2] == "mark" and marked or b[2] == "read" and reading and url ~= HOME) and colors.yellow or gray
+    c:text(x, 1, (" " .. b[1] .. " "):sub(1, bw), b[3] and black or colors.gray, bg)
+    barHits[#barHits + 1] = { x, x + bw - 1, b[2] }
+    x = x + bw
+  end
+  x = x + 1
+  local room = math.max(1, w - x + 1)
+  c:fill(x, 1, room, 1, " ", black, white)
+  if edit and not (url == HOME and edit.label == "Search:") then
+    local prefix = edit.label == "Search:" and "? " or ""
+    local shown = (prefix .. edit.text .. "_"):sub(-room)
+    c:text(x, 1, shown, black, white)
+    c:text(x + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), colors.gray, white)
+  else
+    local value = note or sel > 0 and links[sel] or (url ~= HOME and url) or ""
+    if value == "" then c:text(x, 1, ("Address"):sub(1, room), colors.gray, white)
+    else c:text(x, 1, value:sub(1, room), note and colors.blue or black, white) end
+  end
+end
+
 local function drawHome(c, w, h)
   hits = {}
   c:fill(1, 1, w, h, " ", colors.black, colors.white)
-  local fw, fh = math.min(w, 24), math.max(4, math.min(10, h - 6))
+  local ru = native()
+  local fw, fh = math.min(w, 20), math.max(3, math.min(7, h - 11))
   if not logo or logo.w ~= fw or logo.h ~= fh then logo = newLogo(fw, fh) end
   c.raw = true
-  logo.draw(c, math.floor((w - fw) / 2) + 1, 1, os.clock() * 1.6 % (2 * math.pi))
-  local ru = native()
-  local bw = math.min(36, w - 4)
+  logo.draw(c, math.floor((w - fw) / 2) + 1, 2, os.clock() * 1.6 % (2 * math.pi))
+
+  -- search bar
+  local bw = math.min(40, w - 4)
   local bx, by = math.floor((w - bw) / 2) + 1, fh + 2
-  c:fill(bx, by, bw, 1, " ", colors.black, colors.lightGray)
-  if edit then
-    c:text(bx + 1, by, (edit.text .. "_"):sub(-(bw - 2)), colors.black, colors.lightGray)
+  local label = ru and " \207\238\232\241\234 " or " Search "
+  local field = bw - #label
+  c:fill(bx, by, field, 1, " ", colors.black, colors.lightGray)
+  if edit and edit.label == "Search:" then
+    c:text(bx + 1, by, (edit.text .. "_"):sub(-(field - 2)), colors.black, colors.lightGray)
   else
-    c:text(bx + 1, by, (ru and "\207\238\232\241\234 \232\235\232 \224\228\240\229\241" or "Search or type address"):sub(1, bw - 2), colors.gray, colors.lightGray)
+    c:text(bx + 1, by, (ru and "\205\224\233\242\232 \226 \232\237\242\229\240\237\229\242\229" or "Search the web"):sub(1, field - 2), colors.gray, colors.lightGray)
   end
-  hits[#hits + 1] = { bx, bx + bw - 1, by, function() edit = edit or { label = "Search:", text = "" } end }
-  local search, address = ru and " \207\238\232\241\234 " or " Search ", ru and " \192\228\240\229\241 " or " Address "
-  local x = math.floor((w - #search - #address - 2) / 2) + 1
-  local function button(label, fn, fg, bg, row)
-    c:text(x, row, label, fg, bg)
-    hits[#hits + 1] = { x, x + #label - 1, row, fn }
-    x = x + #label + 2
-  end
-  button(search, function()
+  c:text(bx + field, by, label, colors.white, colors.blue)
+  hits[#hits + 1] = { bx, bx + field - 1, by, function() edit = edit or { label = "Search:", text = "" } end }
+  hits[#hits + 1] = { bx + field, bx + bw - 1, by, function()
     local text = edit and edit.text or ""
     edit = nil
-    if text ~= "" then go(text) else edit = { label = "Search:", text = "" } end
-  end, colors.black, colors.lightGray, fh + 4)
-  button(address, function() edit = { label = "Address:", text = "" } end, colors.black, colors.lightGray, fh + 4)
-  x = 2
-  if note then c:text(2, h, note:sub(1, w - 2), colors.red, colors.white)
-  else
-    for _, m in ipairs(marks) do
-      local label = m.title:sub(1, 14)
-      if x + #label > w then break end
-      button(label, function() navigate(m.url) end, colors.blue, colors.white, h)
+    if text ~= "" then navigate(SEARCH .. query(text)) else edit = { label = "Search:", text = "" } end
+  end }
+
+  -- bookmark tiles and recent pages
+  local y = by + 2
+  local function heading(text)
+    c:text(bx, y, text:sub(1, bw), colors.gray, colors.white)
+    y = y + 1
+  end
+  local function tile(x, row, width, height, m, bg)
+    local name = (m.title or m.url):sub(1, width - 2)
+    c:fill(x, row, width, height, " ", colors.white, bg)
+    c:text(x + math.floor((width - #name) / 2), row, name, colors.white, bg)
+    for r = row, row + height - 1 do
+      hits[#hits + 1] = { x, x + width - 1, r, function() edit = nil navigate(m.url) end }
     end
   end
+  if #marks > 0 and y + 1 < h then
+    heading(ru and "\199\224\234\235\224\228\234\232" or "Bookmarks")
+    local per = bw >= 36 and 3 or 2
+    local width = math.floor((bw - per + 1) / per)
+    local tones = { colors.blue, colors.green, colors.purple, colors.red, colors.brown, colors.cyan }
+    for i, m in ipairs(marks) do
+      local col, row = (i - 1) % per, y + math.floor((i - 1) / per) * 2
+      if i > per * 2 or row >= h then break end
+      tile(bx + col * (width + 1), row, width, 1, m, tones[(i - 1) % #tones + 1])
+    end
+    y = y + math.min(2, math.ceil(#marks / per)) * 2
+  end
+  if #recent > 0 and y + 1 < h then
+    heading(ru and "\205\229\228\224\226\237\232\229" or "Recent")
+    for _, m in ipairs(recent) do
+      if y >= h then break end
+      c:text(bx, y, ("\7 " .. (m.title or m.url)):sub(1, bw), colors.blue, colors.white)
+      hits[#hits + 1] = { bx, bx + bw - 1, y, function() edit = nil navigate(m.url) end }
+      y = y + 1
+    end
+  end
+  if #marks == 0 and #recent == 0 and y < h then
+    heading(ru and "\206\242\234\240\238\233\242\229 \241\224\233\242 \232 \237\224\230\236\232\242\229 *" or "Open a site and press * to keep it")
+  end
   c.raw = false
+  drawBar(c, w)
   -- keep spinning
   if not state.timer or os.clock() - state.armed > 1 then
     state.timer, state.armed = os.startTimer(0.1), os.clock()
@@ -3165,21 +3497,10 @@ local function onDraw(_, c)
   end
   VIEW = math.max(1, h - 1)
   move(0)
+  applyTheme(url ~= HOME and surfWin ~= nil and wm.getFocused() == surfWin)
   if url == HOME then return drawHome(c, w, h) end
   local gray, white, black = colors.lightGray, colors.white, colors.black
-  c:fill(1, 1, w, 1, " ", black, gray)
-  local label = edit and edit.label or "Address:"
-  c:text(1, 1, label, black, gray)
-  local room = math.max(1, w - #label - (pending and 4 or 1))
-  c:fill(#label + 2, 1, room, 1, " ", black, white)
-  if edit then
-    local shown = (edit.text .. "_"):sub(-room)
-    c:text(#label + 2, 1, shown, black, white)
-    c:text(#label + 2 + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), gray, white)
-  else
-    c:text(#label + 2, 1, (note or sel > 0 and links[sel] or url):sub(1, room), black, white)
-  end
-  if pending then c:text(w - 2, 1, " * ", white, colors.blue) end
+  drawBar(c, w)
   c:fill(1, 2, w, VIEW, " ", black, paper or white)
   c.raw = true
   c.raw = true
@@ -3210,14 +3531,22 @@ end
 
 local function onClick(_, x, y)
   local w = CW + 1
+  if y == 1 then
+    for _, hit in ipairs(barHits) do
+      if x >= hit[1] and x <= hit[2] then
+        local busy = pending or audio
+        edit = nil
+        if hit[3] ~= "reload" or busy or url ~= HOME then act(hit[3]) end
+        return
+      end
+    end
+    if not edit then act("open") end
+    return
+  end
   if url == HOME then
     for _, hit in ipairs(hits) do
       if x >= hit[1] and x <= hit[2] and y == hit[3] then hit[4]() break end
     end
-    return
-  end
-  if y == 1 then
-    if not edit then act("open") end
     return
   end
   edit = nil
@@ -3230,13 +3559,16 @@ local function onClick(_, x, y)
     end
     local at = 0
     for _, seg in ipairs(lines[row + scroll] or {}) do
-      if x > at and x <= at + #seg[1] and seg[2] then navigate(links[seg[2]]) return end
+      if x > at and x <= at + #seg[1] then
+        if seg[2] then navigate(links[seg[2]]) return end
+        if seg.pic then viewPicture(seg.pic) return end
+      end
       at = at + #seg[1]
     end
   end
 end
 
-local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print", t = "lang" }
+local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print", t = "lang", v = "view", m = "read" }
 
 local function onChar(_, ch)
   if url == HOME and not edit then edit = { label = "Search:", text = "" } end
@@ -3292,6 +3624,7 @@ return function()
     onScroll = function(_, dir) if url ~= HOME then move(dir * 3) end end,
     onTimer = function() state.timer = nil return url == HOME end,
     onAudioEmpty = function() feed() return true end,
-    onClose = stopSound })
+    onClose = function() applyTheme(false) stopSound() end })
+  surfWin = win
   win.onHttp = onHttp
 end

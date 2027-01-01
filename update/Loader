@@ -429,7 +429,7 @@ drawBack()
 fillRect(cardX + 1, cardY + 1, cardW, cardH, colors.gray)
 fillRect(cardX, cardY, cardW, cardH, colors.white)
 fillRect(cardX, cardY, cardW, 1, colors.blue, colors.white, " ")
-local hdr = "SlimeOS 2.0"
+local hdr = "SlimeOS 3.0"
 if cardW >= #hdr + 4 then
 term.setCursorPos(cardX + c((cardW - #hdr) / 2), cardY)
 term.setTextColor(colors.white)
@@ -446,7 +446,7 @@ term.setTextColor(colors.black)
 term.setBackgroundColor(colors.white)
 term.write(title)
 if cardH >= 15 then
-local sub = "Release 2.0"
+local sub = "Release 3.0"
 term.setCursorPos(cardX + math.max(1, c((cardW - #sub) / 2)), ty + 1)
 term.setTextColor(colors.gray)
 term.write(sub)
