@@ -2419,9 +2419,94 @@ local function extension(address)
   return e and e:lower()
 end
 
+local paper  -- page background taken from the styles
+local sheets = {}  -- addresses that are style sheets, not pictures
+
+local CSS = {}
+CSS.names = { black = {0,0,0}, white = {255,255,255}, red = {220,40,40}, green = {0,128,0}, blue = {0,0,255},
+  yellow = {255,230,0}, orange = {255,165,0}, gray = {128,128,128}, grey = {128,128,128}, silver = {192,192,192},
+  purple = {128,0,128}, navy = {0,0,128}, maroon = {128,0,0}, teal = {0,128,128}, aqua = {0,255,255},
+  lime = {0,255,0}, pink = {255,192,203}, brown = {139,69,19} }
+function CSS.color(v)
+  if not v then return nil end
+  v = v:lower()
+  local r, g, b
+  local hex = v:match("#(%x+)")
+  if hex and (#hex == 6 or #hex == 8) then
+    r, g, b = tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16)
+  elseif hex and (#hex == 3 or #hex == 4) then
+    r, g, b = tonumber(hex:sub(1, 1), 16) * 17, tonumber(hex:sub(2, 2), 16) * 17, tonumber(hex:sub(3, 3), 16) * 17
+  else
+    r, g, b = v:match("rgba?%(%s*(%d+)[%s,]+(%d+)[%s,]+(%d+)")
+    if not r then
+      local n = CSS.names[v:match("^%s*(%a+)") or ""]
+      if not n then return nil end
+      r, g, b = n[1], n[2], n[3]
+    end
+  end
+  return nearest(tonumber(r), tonumber(g), tonumber(b))
+end
+function CSS.declarations(body, into)
+  for key, value in body:gmatch("([%a%-]+)%s*:%s*([^;]+)") do
+    key, value = key:lower(), value:lower()
+    if key == "color" then into.fg = CSS.color(value) or into.fg
+    elseif key == "background-color" or key == "background" then into.bg = CSS.color(value) or into.bg
+    elseif key == "text-align" then into.center = value:find("center") ~= nil
+    elseif key == "display" then into.hidden = value:find("none") ~= nil
+    elseif key == "visibility" then into.hidden = value:find("hidden") ~= nil end
+  end
+end
+-- only plain selectors (tag, .class, #id, tag.class) are used, so nothing is hidden by mistake
+function CSS.sheet(text, rules)
+  text = text:sub(1, 60000):gsub("/%*.-%*/", "")
+  text = text:gsub("@[%a%-]+[^{};]*%b{}", ""):gsub("@[%a%-]+[^{};]*;", "")
+  for selectors, body in text:gmatch("([^{}]+){([^{}]*)}") do
+    local style = {}
+    CSS.declarations(body, style)
+    if next(style) then
+      for selector in selectors:gmatch("[^,]+") do
+        selector = selector:match("^%s*(.-)%s*$"):lower()
+        if selector:match("^[%w]*[%.#]?[%w_%-]+$") and rules.count < 800 then
+          rules[selector] = rules[selector] or {}
+          for k, v in pairs(style) do rules[selector][k] = v end
+          rules.count = rules.count + 1
+        end
+      end
+    end
+  end
+end
+function CSS.attr(attr, name)
+  local s = " " .. attr
+  return s:match("%s" .. name .. "%s*=%s*\"([^\"]*)\"") or s:match("%s" .. name .. "%s*=%s*'([^']*)'")
+    or s:match("%s" .. name .. "%s*=%s*([^%s>\"']+)")
+end
+function CSS.style(rules, tag, attr, parent)
+  local low = attr:lower()
+  local own = {}
+  local function use(key)
+    for k, v in pairs(rules[key] or {}) do own[k] = v end
+  end
+  use(tag)
+  for class in (CSS.attr(low, "class") or ""):gmatch("%S+") do use("." .. class) use(tag .. "." .. class) end
+  local id = CSS.attr(low, "id")
+  if id then use("#" .. id) use(tag .. "#" .. id) end
+  CSS.declarations(CSS.attr(low, "style") or "", own)
+  if tag == "center" or CSS.attr(low, "align") == "center" then own.center = true end
+  own.bg = own.bg or CSS.color(CSS.attr(low, "bgcolor"))
+  if tag == "body" then own.fg = own.fg or CSS.color(CSS.attr(low, "text")) end
+  if (" " .. low .. " "):find("%shidden[%s=/]") then own.hidden = true end
+  local center = own.center
+  if center == nil then center = parent.center end
+  return { tag = tag, fg = own.fg or parent.fg, bg = own.bg or parent.bg, own = own.bg,
+    center = center, hidden = parent.hidden or own.hidden }
+end
+
 local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true, ol = true, table = true,
   h1 = true, h2 = true, h3 = true, h4 = true, h5 = true, h6 = true, hr = true, pre = true,
-  article = true, section = true, header = true, footer = true, nav = true, blockquote = true, form = true }
+  article = true, section = true, header = true, footer = true, nav = true, blockquote = true, form = true,
+  center = true, main = true, aside = true, caption = true }
+local VOID = { br = true, img = true, hr = true, input = true, meta = true, link = true, area = true,
+  base = true, col = true, embed = true, source = true, track = true, wbr = true }
 
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
@@ -2429,33 +2514,98 @@ local function render(html, base)
   local big = russian and not native() and (html:find("[\128-\159]") or html:find("&#1[01]%d%d;")) ~= nil
   local limit, gapWidth = big and CW * 2 or CW, big and 3 or 1
   local function size(s) return big and width(s) or #s end
-  local function put(segments)
-    if big then
-      for _, row in ipairs(bigRows(segments, CW)) do lines[#lines + 1] = row end
-    else
-      lines[#lines + 1] = segments
+
+  html = html:gsub("<!%-%-.-%-%->", "")
+  -- style sheets: inline ones now, linked ones once they are downloaded
+  local rules, linked = { count = 0 }, 0
+  for tag in html:gmatch("<[Ll][Ii][Nn][Kk]%s[^>]*>") do
+    local rel, href = CSS.attr(tag, "rel"), CSS.attr(tag, "href")
+    local target = rel and rel:lower() == "stylesheet" and href and resolve(base, entities(href))
+    if target and linked < 3 then
+      linked = linked + 1
+      sheets[target] = true
+      local got = images[target]
+      if got then CSS.sheet(got.css, rules)
+      elseif got == nil then wanted[#wanted + 1] = target end
     end
   end
+  for body in html:gmatch("<[Ss][Tt][Yy][Ll][Ee][^>]*>(.-)</[Ss][Tt][Yy][Ll][Ee]%s*>") do CSS.sheet(body, rules) end
+  pause()
+  for _, t in ipairs({ "script", "style", "svg", "template" }) do
+    local any = t:gsub("%a", function(c) return "[" .. c .. c:upper() .. "]" end)
+    html = html:gsub("<" .. any .. "[%s>].-</" .. any .. "%s*>", " ")
+    pause()
+  end
+
+  local root = CSS.style(rules, "html", "", {})
+  local bodyTag = html:match("<[Bb][Oo][Dd][Yy]([^>]*)>") or ""
+  local top = CSS.style(rules, "body", bodyTag, root)
+  paper = not big and top.bg or nil
+  local dark = paper == colors.black or paper == colors.gray or paper == colors.blue
+    or paper == colors.brown or paper == colors.purple or paper == colors.green
+  root.bg, root.fg = paper, dark and colors.white or nil
+  local stack = { root }
+  local function now() return stack[#stack] end
+
+  -- ink that stays readable on its background
+  local function ink(fg, bg, isLink)
+    local back = bg or colors.white
+    if not fg and isLink and (back == colors.blue or back == colors.black or back == colors.gray) then fg = colors.lightBlue end
+    if not fg and (back == colors.black or back == colors.blue or back == colors.gray) then fg = colors.white end
+    if fg == back then fg = back == colors.black and colors.white or colors.black end
+    return fg
+  end
+
+  local function put(segments, style)
+    if big then
+      for _, row in ipairs(bigRows(segments, CW)) do lines[#lines + 1] = row end
+      return
+    end
+    local used = 0
+    for _, s in ipairs(segments) do used = used + #s[1] end
+    local left = style.center and math.max(0, math.floor((CW - used) / 2)) or 0
+    local row = segments
+    if left > 0 then table.insert(row, 1, { string.rep(" ", left), nil, nil, style.bg }) end
+    if style.bg and style.bg ~= paper and CW > used + left then
+      row[#row + 1] = { string.rep(" ", CW - used - left), nil, nil, style.bg }
+    end
+    lines[#lines + 1] = row
+  end
+  local lineStyle = root
+  local grid, cell  -- table being collected
+
   local function newline(blank)
-    if x > 0 then put(line) end
+    if cell then space = true return end
+    if x > 0 then put(line, lineStyle) end
     if blank and lines[#lines] and #lines[#lines] > 0 then lines[#lines + 1] = {} end
     line, x, space = {}, 0, false
   end
   local function add(word)
+    local st = now()
+    local seg = { word, link, ink(st.fg, st.bg, link), st.bg }
+    if st.button then seg[3], seg[4] = colors.black, colors.lightGray end
+    if cell then cell[#cell + 1] = seg space = false return end
     local gap = (space and x > 0) and gapWidth or 0
     if x + gap + size(word) > limit then newline() gap = 0 end
-    if gap > 0 then line[#line + 1] = { " " } x = x + gap end
+    if x == 0 then lineStyle = st end
+    if gap > 0 then
+      local prev = line[#line]
+      line[#line + 1] = { " ", prev and prev[2] == link and link or nil, seg[3], prev and prev[4] == seg[4] and seg[4] or st.bg }
+      x = x + gap
+    end
     while size(word) > limit do
       local n = #word - 1
       while n > 1 and size(word:sub(1, n)) > limit do n = n - 1 end
-      put({ { word:sub(1, n), link } })
+      put({ { word:sub(1, n), link, seg[3], seg[4] } }, st)
       word = word:sub(n + 1)
     end
-    line[#line + 1] = { word, link }
+    seg[1] = word
+    line[#line + 1] = seg
     x = x + size(word)
     space = false
   end
   local function text(s)
+    if now().hidden then return end
     s = entities(s)
     if s:match("^%s") then space = true end
     for word, ws in s:gmatch("(%S+)(%s*)") do
@@ -2463,13 +2613,71 @@ local function render(html, base)
       space = ws ~= ""
     end
   end
-  html = html:gsub("<!%-%-.-%-%->", "")
-  for _, t in ipairs({ "script", "style", "svg", "template" }) do
-    local any = t:gsub("%a", function(c) return "[" .. c .. c:upper() .. "]" end)
-    html = html:gsub("<" .. any .. "[%s>].-</" .. any .. "%s*>", " ")
-    pause()
+
+  -- put the collected table on the page as columns; if it cannot fit, cell by cell
+  local function endTable()
+    local g = grid
+    grid, cell = nil, nil
+    if not g then return end
+    local widths, columns = {}, 0
+    for _, row in ipairs(g) do
+      columns = math.max(columns, #row)
+      for i, c in ipairs(row) do
+        local n = -1
+        for _, s in ipairs(c) do n = n + #s[1] + 1 end
+        widths[i] = math.max(widths[i] or 1, n)
+      end
+    end
+    local function total()
+      local n = columns - 1
+      for i = 1, columns do n = n + (widths[i] or 1) end
+      return n
+    end
+    local fits = not big and columns > 1 and columns <= 6 and columns * 5 <= CW
+    while fits and total() > CW do
+      local worst = 1
+      for i = 2, columns do if (widths[i] or 1) > (widths[worst] or 1) then worst = i end end
+      widths[worst] = widths[worst] - 1
+    end
+    for r, row in ipairs(g) do
+      local wrapped, height = {}, 1
+      for i, c in ipairs(row) do
+        local room = fits and widths[i] or CW
+        local out, used = { {} }, 0
+        for _, s in ipairs(c) do
+          local word = s[1]
+          repeat
+            local part = word:sub(1, room)
+            word = word:sub(room + 1)
+            if used > 0 and used + 1 + #part > room then out[#out + 1], used = {}, 0 end
+            local current = out[#out]
+            if used > 0 then current[#current + 1] = { " ", nil, s[3], s[4] } used = used + 1 end
+            current[#current + 1] = { part, s[2], s[3], s[4] }
+            used = used + #part
+          until word == ""
+        end
+        wrapped[i], height = out, math.max(height, #out)
+      end
+      if fits then
+        for h = 1, height do
+          local joined = {}
+          for i = 1, columns do
+            local used = 0
+            for _, s in ipairs(wrapped[i] and wrapped[i][h] or {}) do joined[#joined + 1] = s used = used + #s[1] end
+            if i < columns then joined[#joined + 1] = { string.rep(" ", widths[i] - used + 1), nil, nil, paper } end
+          end
+          lines[#lines + 1] = joined
+        end
+      else
+        for i = 1, #row do
+          for _, part in ipairs(wrapped[i]) do if #part > 0 then put(part, root) end end
+        end
+      end
+      if r % 50 == 0 then pause() end
+    end
   end
-  local pos, count, intitle = 1, 0, false
+
+  local pos, count, intitle, nav = 1, 0, false, 0
   while true do
     local a, b, close, tag, attr = html:find("<(/?)([%a!][%w]*)([^>]*)>", pos)
     local chunk = html:sub(pos, (a or 0) - 1)
@@ -2477,39 +2685,110 @@ local function render(html, base)
     if not a then break end
     pos = b + 1
     tag = tag:lower()
-    intitle = tag == "title" and close == ""
+    local opening = close == ""
+    intitle = tag == "title" and opening
+    if tag == "nav" then nav = math.max(0, nav + (opening and 1 or -1)) end
+
+    if tag == "table" then
+      if opening then
+        if grid then endTable() else newline() grid = {} end  -- nested tables fall back to a plain list
+      else endTable() end
+    elseif grid and tag == "tr" then
+      if opening then grid[#grid + 1] = {} end
+      cell = nil
+    elseif grid and (tag == "td" or tag == "th") then
+      cell = nil
+      if opening then
+        if #grid == 0 then grid[1] = {} end
+        cell = {}
+        grid[#grid][#grid[#grid] + 1] = cell
+      end
+    elseif BLOCK[tag] then
+      if tag == "li" and nav > 0 then
+        if opening and x > 0 then space = true add("|") space = true end
+      elseif not (nav > 0 and (tag == "ul" or tag == "ol")) and not (now().hidden) then
+        newline(tag == "p" or tag:match("^h%d$") ~= nil)
+      end
+    elseif tag == "td" or tag == "th" then
+      space = true
+    end
+
+    if not VOID[tag] and tag:sub(1, 1) ~= "!" then
+      if opening and attr:sub(-1) ~= "/" then
+        -- a new paragraph or item ends the unclosed one before it
+        if (tag == "p" or tag == "li" or tag == "tr" or tag == "td") and now().tag == tag then stack[#stack] = nil end
+        if #stack < 60 then
+          local st = CSS.style(rules, tag, attr, now())
+          if tag == "button" then st.button = true end
+          if tag == "h1" and not st.own then st.bg, st.fg = colors.blue, colors.white end
+          if (tag == "h2" or tag == "h3") and st.fg == now().fg then st.fg = colors.purple end
+          stack[#stack + 1] = st
+        end
+      elseif not opening then
+        for i = #stack, 2, -1 do
+          if stack[i].tag == tag then
+            for j = #stack, i, -1 do stack[j] = nil end
+            break
+          end
+        end
+      end
+    end
+
     if tag == "a" then
       link = nil
-      local href = close == "" and (attr:match('[Hh][Rr][Ee][Ff]%s*=%s*"([^"]*)"')
-        or attr:match("[Hh][Rr][Ee][Ff]%s*=%s*'([^']*)'") or attr:match("[Hh][Rr][Ee][Ff]%s*=%s*([^%s>]+)"))
+      local href = opening and CSS.attr(attr, "[Hh][Rr][Ee][Ff]")
       local target = href and resolve(base, entities(href))
       if target then
         links[#links + 1] = target
         link = #links
       end
-    elseif tag == "img" then
-      local alt = attr:match('alt%s*=%s*"([^"]+)"')
-      local src = attr:match('%ssrc%s*=%s*"([^"]*)"') or attr:match("%ssrc%s*=%s*'([^']*)'")
+    elseif tag == "li" and opening and nav == 0 and not now().hidden then
+      add("*") space = true
+    elseif tag == "hr" and not now().hidden and not cell then
+      newline()
+      lines[#lines + 1] = { { string.rep("-", CW), nil, colors.lightGray, paper } }
+    elseif tag == "input" and not now().hidden then
+      local kind = (CSS.attr(attr, "type") or "text"):lower()
+      local value = CSS.attr(attr, "value") or ""
+      if kind ~= "hidden" then
+        local st = CSS.style(rules, "input", attr, now())
+        if not st.hidden then
+          st.button = true
+          stack[#stack + 1] = st
+          space = true
+          if kind == "submit" or kind == "button" then text(value ~= "" and value or "OK")
+          elseif kind == "checkbox" or kind == "radio" then add("[ ]")
+          else add(value ~= "" and entities(value) or "________") end
+          stack[#stack] = nil
+          space = true
+        end
+      end
+    elseif tag == "img" and not now().hidden then
+      local alt = CSS.attr(attr, "alt")
+      local src = CSS.attr(attr, "src")
       local target = src and resolve(base, entities(src))
       local ext = target and extension(target)
       local img = target and images[target]
-      if img then
-        newline()
-        for _, row in ipairs(cells(img, CW, link)) do lines[#lines + 1] = row end
+      if img and img.pixels or img and img.rows then
+        if not cell then
+          newline()
+          for _, row in ipairs(cells(img, CW, link)) do
+            if now().center and #row < CW then
+              table.insert(row, 1, { string.rep(" ", math.floor((CW - #row) / 2)), nil, nil, now().bg })
+            end
+            lines[#lines + 1] = row
+          end
+        end
       else
-        if ext and KIND[ext] and img == nil and #wanted < 8 then wanted[#wanted + 1] = target end
-        if alt then text(" [" .. alt .. "] ") end
+        if ext and KIND[ext] and img == nil and #wanted < 11 then wanted[#wanted + 1] = target end
+        if alt and alt ~= "" then text(" [" .. alt .. "] ") end
       end
-    elseif BLOCK[tag] then
-      newline(tag == "p" or tag:match("^h%d$") ~= nil)
-      if tag == "li" and close == "" then add("*") space = true end
-    elseif tag == "td" or tag == "th" then
-      space = true
     end
     count = count + 1
     if count % 400 == 0 then pause() end
     if #lines > 3000 then break end
   end
+  endTable()
   newline()
 end
 
@@ -2572,7 +2851,9 @@ local function pictureArrived(ok, res)
   if res then
     local body = ok and res.readAll()
     res.close()
-    if body and #body <= 400000 then
+    if sheets[address] then
+      img = body and { css = body:sub(1, 60000) } or false
+    elseif body and #body <= 400000 then
       local good, decoded = pcall(picture, body, extension(address))
       img = good and decoded or false
     end
@@ -2899,7 +3180,7 @@ local function onDraw(_, c)
     c:text(#label + 2, 1, (note or sel > 0 and links[sel] or url):sub(1, room), black, white)
   end
   if pending then c:text(w - 2, 1, " * ", white, colors.blue) end
-  c:fill(1, 2, w, VIEW, " ", black, white)
+  c:fill(1, 2, w, VIEW, " ", black, paper or white)
   c.raw = true
   c.raw = true
   for y = 1, VIEW do
@@ -2907,7 +3188,7 @@ local function onDraw(_, c)
     for _, seg in ipairs(lines[y + scroll] or {}) do
       local on = seg[2] and seg[2] == sel
       if at <= CW then
-        local fg, bg = on and white or seg[3] or seg[2] and colors.blue or black, on and colors.blue or seg[4] or white
+        local fg, bg = on and white or seg[3] or seg[2] and colors.blue or black, on and colors.blue or seg[4] or paper or white
         if on and seg.font then
           fg, bg = seg[3] == white and colors.blue or white, seg[4] == white and colors.blue or white
         end
