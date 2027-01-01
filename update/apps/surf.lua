@@ -2193,7 +2193,12 @@ local function decode(s, cp1251)
 end
 
 local ENT = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = " ", mdash = "-", ndash = "-",
-  laquo = '"', raquo = '"', hellip = "...", copy = "(c)" }
+  laquo = '"', raquo = '"', hellip = "...", copy = "(c)", reg = "(r)", trade = "(tm)",
+  lsquo = "'", rsquo = "'", sbquo = ",", ldquo = '"', rdquo = '"', bdquo = '"', bull = "*", middot = "\183",
+  times = "\215", divide = "\247", deg = "\176", plusmn = "\177", sect = "\167", para = "\182",
+  pound = "\163", yen = "\165", cent = "\162", euro = "EUR", frac12 = "\189", frac14 = "\188",
+  larr = "<-", rarr = "->", lsaquo = "<", rsaquo = ">", minus = "-", ensp = " ", emsp = " ",
+  thinsp = " ", shy = "", zwnj = "", zwj = "", iexcl = "\161", iquest = "\191" }
 local function entities(s)
   return (s:gsub("&(#?[xX]?)(%w+);", function(p, v)
     if p == "" then return ENT[v] end
@@ -2533,6 +2538,18 @@ function CSS.declarations(body, into)
     elseif key == "text-align" then into.center = value:find("center") ~= nil
     elseif key == "display" then into.hidden = value:find("none") ~= nil
     elseif key == "visibility" then into.hidden = value:find("hidden") ~= nil end
+    -- layout properties
+    if key == "display" then into.display = value:match("[%a%-]+")
+    elseif key == "flex-direction" then into.column = value:find("column") ~= nil
+    elseif key == "width" then into.pct = tonumber(value:match("^%s*(%d+)%%")) or into.pct
+    elseif key == "border" or key == "border-style" or key == "border-width" then
+      into.border = not (value:find("none") or value:match("^%s*0"))
+    elseif key == "grid-template-columns" then
+      local n = tonumber(value:match("repeat%(%s*(%d+)"))
+      if value:find("auto%-f") then n = 12
+      elseif not n then n = select(2, value:gsub("%b()", ""):gsub("%S+", "")) end
+      into.tracks = n
+    end
   end
 end
 -- only plain selectors (tag, .class, #id, tag.class) are used, so nothing is hidden by mistake
@@ -2581,7 +2598,8 @@ function CSS.style(rules, tag, attr, parent)
   local center = own.center
   if center == nil then center = parent.center end
   return { tag = tag, fg = own.fg or parent.fg, bg = own.bg or parent.bg, own = own.bg,
-    center = center, heading = parent.heading, hidden = parent.hidden or own.hidden }
+    center = center, heading = parent.heading, hidden = parent.hidden or own.hidden,
+    display = own.display, column = own.column, tracks = own.tracks, border = own.border, pct = own.pct }
 end
 
 local BLOCK = { p = true, div = true, br = true, li = true, tr = true, ul = true, ol = true, table = true,
@@ -2626,8 +2644,8 @@ end
 -- forms of the current page: one table, the main chunk is short of locals
 local F = { controls = {}, values = {} }
 
-function F.box(value)
-  local width = math.max(8, math.min(20, CW - 4))
+function F.box(value, room)
+  local width = math.max(3, math.min(20, room or CW - 4))
   value = value:gsub("%s", " "):sub(1, width)
   return value .. string.rep(" ", width - #value)
 end
@@ -2652,9 +2670,9 @@ function F.command(words, i)
   end
 end
 
-function F.findCommands(paper)
+function F.findCommands(rows, paper)
   local words = {}
-  for _, row in ipairs(lines) do
+  for _, row in ipairs(rows) do
     for _, seg in ipairs(row) do
       if not seg.img and seg[1]:find("%S") then
         local last = words[#words]
@@ -2715,12 +2733,219 @@ os.pullEvent("key")
   fs.delete(path)
 end
 
+-- HTML layout engine: parse() builds a tree of elements, render() turns it into
+-- boxes. A box has its own width and rows, so blocks can be nested, framed and
+-- put side by side. The result has the same format as before: rows of segments.
+-- (kept inside F: the main chunk is short of locals)
+F.L = {}
+F.L.container = { div = true, section = true, article = true, aside = true, header = true, footer = true,
+  nav = true, main = true, blockquote = true, pre = true, form = true, fieldset = true, center = true }
+F.L.block = { dl = true, dt = true, dd = true, figure = true, figcaption = true, fieldset = true,
+  thead = true, tbody = true, tfoot = true, details = true, summary = true, address = true }
+for tag in pairs(BLOCK) do F.L.block[tag] = true end
+
+-- HTML parser. It reads the page tag by tag, so ">" inside a quoted value, comments,
+-- scripts and a lone "<" in the text do not break it.
+
+-- elements whose content is not HTML
+F.L.rawtext = { script = true, style = true, textarea = true, select = true, title = true,
+  svg = true, template = true, iframe = true, xmp = true }
+
+-- reads the attributes starting at pos; returns them as ' name="value"' pairs,
+-- the position after ">" and whether the tag closed itself
+function F.L.attributes(html, pos)
+  local out, seen, size = {}, {}, #html
+  while pos <= size do
+    pos = html:match("^[%s]*()", pos)
+    local c = html:sub(pos, pos)
+    if c == ">" then return table.concat(out), pos + 1, false end
+    if c == "<" then return table.concat(out), pos, false end  -- ">" is missing
+    if c == "/" then
+      if html:sub(pos + 1, pos + 1) == ">" then return table.concat(out), pos + 2, true end
+      pos = pos + 1
+    elseif c ~= "" then
+      -- the first character may be anything, so the loop always moves on
+      local name, after = html:match("^(.[^%s/>=<]*)()", pos)
+      pos = html:match("^%s*()", after)
+      local value
+      if html:sub(pos, pos) == "=" then
+        pos = html:match("^%s*()", pos + 1)
+        local q = html:sub(pos, pos)
+        local stop = (q == '"' or q == "'") and html:find(q, pos + 1, true)
+        if stop then
+          value, pos = html:sub(pos + 1, stop - 1), stop + 1
+        else
+          value, pos = html:match("^[\"']?([^%s>]*)()", pos)
+        end
+      end
+      name = name:lower()
+      if not seen[name] and name:match("^[%a_:][%w_%-:%.]*$") then
+        seen[name] = true
+        out[#out + 1] = value and (" " .. name .. '="' .. value:gsub('"', "&quot;") .. '"') or (" " .. name)
+      end
+    end
+  end
+  return table.concat(out), size + 1, false
+end
+
+-- calls emit("text", s), emit("open", tag, attr, selfClosed, inner) and emit("close", tag)
+function F.L.tokenize(html, emit)
+  local pos, from, size, count = 1, 1, #html, 0
+  local function flush(to)
+    if to >= from then emit("text", html:sub(from, to)) end
+  end
+  while true do
+    local a = html:find("<", pos, true)
+    if not a then break end
+    local c = html:sub(a + 1, a + 1)
+    if html:sub(a, a + 3) == "<!--" then
+      flush(a - 1)
+      local _, b = html:find("-->", a + 2, true)
+      pos = (b or size) + 1
+      from = pos
+    elseif c == "!" or c == "?" then  -- doctype, CDATA, <?xml ...?>
+      flush(a - 1)
+      local b = html:find(">", a + 2, true)
+      pos = (b or size) + 1
+      from = pos
+    elseif c == "/" and html:find("^%a", a + 2) then
+      flush(a - 1)
+      local tag = html:match("^[^%s/>]+", a + 2)
+      local b = html:find(">", a + 2, true)
+      pos = (b or size) + 1
+      from = pos
+      emit("close", tag:lower())
+    elseif c:find("^%a") then
+      flush(a - 1)
+      local tag, after = html:match("^([^%s/><]+)()", a + 1)
+      tag = tag:lower()
+      local attr, next_, selfClosed = F.L.attributes(html, after)
+      pos = next_
+      local inner
+      if F.L.rawtext[tag] and not selfClosed then
+        local stop, e = html:find("</" .. anyCase(tag:gsub("%W", "%%%0")) .. "[%s/>]", pos)
+        inner = html:sub(pos, (stop or size + 1) - 1)
+        local b = stop and html:find(">", e, true)
+        pos = (b or size) + 1
+      end
+      from = pos
+      emit("open", tag, attr, selfClosed, inner)
+    else
+      pos = a + 1  -- just a "<" in the text
+    end
+    count = count + 1
+    if count % 500 == 0 then pause() end
+    if count > 40000 then from = size + 1 break end
+  end
+  flush(size)
+end
+
+-- builds the tree; also collects what the head says about styles
+function F.L.parse(html, base)
+  local root = { tag = "#root", attr = "", kids = {} }
+  local doc = { sheets = {}, styles = {}, metas = {}, body = "" }
+  local open, title, form, skipped = { root }, nil, nil, {}
+  local function close(i) for j = #open, i, -1 do open[j] = nil end end
+  -- close the nearest open element from `names`, but not past one from `stop`
+  local function closeOpen(names, stop)
+    for i = #open, 2, -1 do
+      local t = open[i].tag
+      if names[t] then close(i) return true end
+      if stop[t] then return false end
+    end
+    return false
+  end
+  local cellStop = { table = true, td = true, th = true }
+  local headings = { h1 = true, h2 = true, h3 = true, h4 = true, h5 = true, h6 = true }
+  -- a start tag that ends an unclosed element before it
+  local implied = {
+    li = { { li = true }, { ul = true, ol = true, table = true, td = true } },
+    tr = { { tr = true }, { table = true } },
+    td = { { td = true, th = true }, { table = true, tr = true } },
+    dt = { { dt = true, dd = true }, { dl = true, table = true } },
+    a = { { a = true }, cellStop },
+  }
+  implied.th, implied.dd = implied.td, implied.dt
+  local function append(node)
+    local kids = open[#open].kids
+    kids[#kids + 1] = node
+  end
+
+  F.L.tokenize(html, function(kind, tag, attr, selfClosed, inner)
+    if kind == "text" then
+      append({ text = tag })  -- the second argument is the text itself
+    elseif kind == "open" then
+      if tag == "title" then
+        title = title or latin(entities(inner or "")):gsub("%s+", " "):match("^%s*(.-)%s*$")
+        return
+      elseif tag == "style" then doc.styles[#doc.styles + 1] = inner return
+      elseif tag == "script" or tag == "svg" or tag == "template" then return
+      elseif tag == "link" then doc.sheets[#doc.sheets + 1] = attr return
+      elseif tag == "meta" then doc.metas[#doc.metas + 1] = attr return
+      elseif tag == "html" or tag == "head" then return
+      elseif tag == "body" then doc.body = attr return
+      end
+      if tag == "form" then
+        local action = entities(CSS.attr(attr, "action") or "")
+        form = { fields = {}, post = (CSS.attr(attr, "method") or ""):lower() == "post",
+          action = action == "" and base or resolve(base, action) }
+      end
+      if implied[tag] then closeOpen(implied[tag][1], implied[tag][2]) end
+      if F.L.block[tag] and tag ~= "br" then closeOpen({ p = true }, cellStop) end
+      if headings[tag] and headings[open[#open].tag] then close(#open) end
+      local node = { tag = tag, attr = attr, kids = {}, form = form, inner = inner }
+      append(node)
+      if inner or selfClosed or VOID[tag] then return end
+      if #open < 60 then open[#open + 1] = node
+      else skipped[tag] = (skipped[tag] or 0) + 1 end
+    else
+      if tag == "br" then append({ tag = "br", attr = "", kids = {} }) return end
+      if tag == "form" then form = nil end
+      if (skipped[tag] or 0) > 0 then skipped[tag] = skipped[tag] - 1 return end
+      local stop = (tag == "table" or tag == "tr") and {} or (tag == "td" or tag == "th") and { table = true } or cellStop
+      if headings[tag] then closeOpen(headings, stop)
+      else closeOpen({ [tag] = true }, stop) end
+    end
+  end)
+  return root, title, doc
+end
+
+-- how wide the content would like to be, in characters
+function F.L.natural(node, sum)
+  sum = sum or 0
+  if sum > 200 then return sum end
+  if node.text then
+    local s = node.text:gsub("%s+", " ")
+    if s ~= " " then sum = sum + #s end
+  elseif node.tag == "input" then
+    if (CSS.attr(node.attr, "type") or ""):lower() ~= "hidden" then sum = sum + 12 end
+  elseif node.tag == "img" then
+    sum = sum + math.max(12, #(CSS.attr(node.attr, "alt") or ""))
+  else
+    for _, kid in ipairs(node.kids) do sum = F.L.natural(kid, sum) end
+  end
+  return sum
+end
+
+-- make the widest columns narrower until all of them fit
+function F.L.shrink(widths, room, least)
+  local total = #widths - 1
+  for _, w in ipairs(widths) do total = total + w end
+  while total > room do
+    local worst = 1
+    for i = 2, #widths do if widths[i] > widths[worst] then worst = i end end
+    if widths[worst] <= least then break end
+    widths[worst], total = widths[worst] - 1, total - 1
+  end
+  return total
+end
+
 local function render(html, base)
   lines, links, title, wanted = {}, {}, nil, {}
   F.controls, F.cmds = {}, {}
-  local form, count_, buttonLink = nil, 0, false
+  local count_ = 0
   -- every field of a form; the ones on screen also become clickable
-  local function field(kind, attr, default)
+  local function field(kind, attr, default, form)
     count_ = count_ + 1
     local c = { kind = kind, n = count_, form = form, default = default,
       name = CSS.attr(attr, "name"), value = default }
@@ -2733,15 +2958,15 @@ local function render(html, base)
     F.controls[#links] = c
     return #links
   end
-  local line, x, space, link = {}, 0, false, nil
+  local link = nil
   local big = russian and not native() and (html:find("[\128-\159]") or html:find("&#1[01]%d%d;")) ~= nil
-  local limit, gapWidth = big and CW * 2 or CW, big and 3 or 1
-  local function size(s) return big and width(s) or #s end
 
-  html = html:gsub("<!%-%-.-%-%->", "")
+  local tree, doc
+  tree, title, doc = F.L.parse(html, base)
+  pause()
   -- style sheets: inline ones now, linked ones once they are downloaded
   local rules, linked = { count = 0 }, 0
-  for tag in html:gmatch("<[Ll][Ii][Nn][Kk]%s[^>]*>") do
+  for _, tag in ipairs(doc.sheets) do
     local rel, href = CSS.attr(tag, "rel"), CSS.attr(tag, "href")
     local target = rel and rel:lower() == "stylesheet" and href and resolve(base, entities(href))
     if target and linked < 3 then
@@ -2752,18 +2977,13 @@ local function render(html, base)
       elseif got == nil then wanted[#wanted + 1] = target end
     end
   end
-  for body in html:gmatch("<[Ss][Tt][Yy][Ll][Ee][^>]*>(.-)</[Ss][Tt][Yy][Ll][Ee]%s*>") do CSS.sheet(body, rules) end
+  for _, body in ipairs(doc.styles) do CSS.sheet(body, rules) end
   pause()
-  for _, t in ipairs({ "script", "style", "svg", "template" }) do
-    local any = t:gsub("%a", function(c) return "[" .. c .. c:upper() .. "]" end)
-    html = html:gsub("<" .. any .. "[%s>].-</" .. any .. "%s*>", " ")
-    pause()
-  end
 
   -- the site's header and link colours
   local function vivid(c) return c and c[1] + c[2] + c[3] < 660 and c or nil end
   local brand, linkColour
-  for meta in html:gmatch("<[Mm][Ee][Tt][Aa]%s[^>]*>") do
+  for _, meta in ipairs(doc.metas) do
     if (CSS.attr(meta, "name") or ""):lower() == "theme-color" then brand = vivid(CSS.rgb(CSS.attr(meta, "content"))) end
   end
   for _, key in ipairs({ "header", "nav", "#header", ".header", ".navbar", "#masthead" }) do
@@ -2774,18 +2994,21 @@ local function render(html, base)
   themed, PAL = theme ~= nil, nil
   local brandInk = brand and (brand[1] * 3 + brand[2] * 6 + brand[3] > 1400 and colors.black or colors.white)
   if reading then
-    html = article(html)
+    -- the article is cut out of the text without comments and scripts, then parsed again
+    local plain = html:gsub("<!%-%-.-%-%->", "")
+    for _, t in ipairs({ "script", "style", "svg", "template" }) do
+      plain = plain:gsub("<" .. anyCase(t) .. "[%s>].-</" .. anyCase(t) .. "%s*>", " ")
+      pause()
+    end
+    tree = F.L.parse(article(plain), base)
     theme, themed, brand, linkColour = nil, false, nil, nil
   end
   local root = CSS.style(rules, "html", "", {})
-  local bodyTag = html:match("<[Bb][Oo][Dd][Yy]([^>]*)>") or ""
-  local top = CSS.style(rules, "body", bodyTag, root)
+  local top = CSS.style(rules, "body", doc.body, root)
   paper = not big and not reading and top.bg or nil
   local dark = paper == colors.black or paper == colors.gray or paper == colors.blue
     or paper == colors.brown or paper == colors.purple or paper == colors.green
   root.bg, root.fg = paper, dark and colors.white or nil
-  local stack = { root }
-  local function now() return stack[#stack] end
 
   -- ink that stays readable on its background
   local function ink(fg, bg, isLink)
@@ -2797,375 +3020,569 @@ local function render(html, base)
     return fg
   end
 
-  local function put(segments, style)
-    if big then
-      for _, row in ipairs(bigRows(segments, CW)) do lines[#lines + 1] = row end
-      return
-    end
-    if segments.wide then
-      local rows = bigRows(segments, CW, segments[1] and segments[1][3], style.bg)
+  local function newBox(w, st, nav)
+    return { w = w, st = st, nav = nav, rows = {}, line = {}, x = 0, space = false, hard = true,
+      lineStyle = st, scanned = 0 }
+  end
+  local made = 0  -- rows produced, to stop on endless pages
+  local function push(box, row)
+    box.rows[#box.rows + 1] = row
+    made = made + 1
+  end
+  local function spaces(n, bg) return { string.rep(" ", n), nil, nil, bg } end
+
+  local function put(box, segments, style)
+    local w = box.w
+    if big or segments.wide then
+      local rows = bigRows(segments, w, segments[1] and segments[1][3], style.bg)
       for _, row in ipairs(rows) do
         local used = #row
-        local left = style.center and math.max(0, math.floor((CW - used) / 2)) or 0
-        if left > 0 then table.insert(row, 1, { string.rep(" ", left), nil, nil, style.bg }) end
-        if style.bg and style.bg ~= paper and CW > used + left then
-          row[#row + 1] = { string.rep(" ", CW - used - left), nil, nil, style.bg }
-        end
-        lines[#lines + 1] = row
+        local left = style.center and math.max(0, math.floor((w - used) / 2)) or 0
+        if left > 0 then table.insert(row, 1, spaces(left, style.bg)) end
+        if style.bg and style.bg ~= paper and w > used + left then row[#row + 1] = spaces(w - used - left, style.bg) end
+        push(box, row)
       end
       return
     end
     local used = 0
     for _, s in ipairs(segments) do used = used + #s[1] end
-    local left = style.center and math.max(0, math.floor((CW - used) / 2)) or 0
-    local row = segments
-    if left > 0 then table.insert(row, 1, { string.rep(" ", left), nil, nil, style.bg }) end
-    if style.bg and style.bg ~= paper and CW > used + left then
-      row[#row + 1] = { string.rep(" ", CW - used - left), nil, nil, style.bg }
-    end
-    lines[#lines + 1] = row
+    local left = style.center and math.max(0, math.floor((w - used) / 2)) or 0
+    if left > 0 then table.insert(segments, 1, spaces(left, style.bg)) end
+    if style.bg and style.bg ~= paper and w > used + left then segments[#segments + 1] = spaces(w - used - left, style.bg) end
+    push(box, segments)
   end
-  local lineStyle = root
-  local hard = true  -- a block or <br> ended, so a command cannot continue
-  local grid, cell  -- table being collected
 
-  local function newline(blank)
-    hard = true
-    if cell then space = true return end
-    if x > 0 then put(line, lineStyle) end
-    if blank and lines[#lines] and #lines[#lines] > 0 then lines[#lines + 1] = {} end
-    line, x, space = {}, 0, false
+  local function newline(box, blank)
+    box.hard = true
+    if box.x > 0 then put(box, box.line, box.lineStyle) end
+    if blank and box.rows[#box.rows] and #box.rows[#box.rows] > 0 then push(box, {}) end
+    box.line, box.x, box.space = {}, 0, false
   end
-  local function add(word)
-    local st = now()
+  -- end of a block: "wget run ..." may wrap inside it, but never crosses into another
+  local function finish(box, blank)
+    newline(box)
+    local own = {}
+    for i = box.scanned + 1, #box.rows do own[#own + 1] = box.rows[i] end
+    F.findCommands(own, paper)
+    if blank then newline(box, true) end
+    box.scanned = #box.rows
+  end
+
+  local function add(box, word, st)
     local seg = { word, link, ink(st.fg, st.bg, link), st.bg }
     if st.button then seg[3], seg[4] = colors.black, colors.lightGray end
-    if cell then cell[#cell + 1] = seg space = false return end
     -- glue: no space before this word; br: it starts a new block
-    local br, glue = hard, not space and not hard
+    local br, glue = box.hard, not box.space and not box.hard
     -- Windows-1251 Cyrillic has no pixel glyphs, so such headings stay small
     local wide = st.heading and not big and not word:find("[\160-\255]")
-    if x > 0 and (line.wide or false) ~= (wide or false) then newline() end
-    local size, limit, gapWidth = size, limit, gapWidth
-    if wide then size, limit, gapWidth = width, CW * 2, 3 end
-    local gap = (space and x > 0) and gapWidth or 0
-    if x + gap + size(word) > limit then newline() gap = 0 end
-    if x == 0 then lineStyle = st end
+    if box.x > 0 and (box.line.wide or false) ~= (wide or false) then newline(box) end
+    local limit, gapWidth = box.w, 1
+    local function size(s) return (big or wide) and width(s) or #s end
+    if big or wide then limit, gapWidth = box.w * 2, 3 end
+    local gap = (box.space and box.x > 0) and gapWidth or 0
+    if box.x + gap + size(word) > limit then newline(box) gap = 0 end
+    if box.x == 0 then box.lineStyle = st end
     if gap > 0 then
-      local prev = line[#line]
-      line[#line + 1] = { " ", prev and prev[2] == link and link or nil, seg[3], prev and prev[4] == seg[4] and seg[4] or st.bg }
-      x = x + gap
+      local prev = box.line[#box.line]
+      box.line[#box.line + 1] = { " ", prev and prev[2] == link and link or nil, seg[3],
+        prev and prev[4] == seg[4] and seg[4] or st.bg }
+      box.x = box.x + gap
     end
-    while size(word) > limit do
+    while size(word) > limit and #word > 1 do
       local n = #word - 1
       while n > 1 and size(word:sub(1, n)) > limit do n = n - 1 end
-      put({ { word:sub(1, n), link, seg[3], seg[4], glue = glue, br = br }, wide = wide }, st)
+      put(box, { { word:sub(1, n), link, seg[3], seg[4], glue = glue, br = br }, wide = wide }, st)
       glue, br = true, false
       word = word:sub(n + 1)
     end
     seg[1], seg.glue, seg.br = word, glue, br
-    hard = false
-    line.wide = wide or nil
-    line[#line + 1] = seg
-    x = x + size(word)
-    space = false
+    box.hard = false
+    box.line.wide = wide or nil
+    box.line[#box.line + 1] = seg
+    box.x = box.x + size(word)
+    box.space = false
   end
-  local function edge(left)
-    if big or now().hidden then return end
+  local function edge(box, st, left)
+    if big or st.hidden then return end
     local seg = { "\149", link, left and colors.gray or colors.lightGray, left and colors.lightGray or colors.gray, img = true }
-    if cell then cell[#cell + 1] = seg return end
-    if x + 2 > limit then newline() end
-    if left and space and x > 0 then line[#line + 1] = { " ", nil, nil, now().bg } x = x + 1 end
-    if x == 0 then lineStyle = now() end
-    line[#line + 1] = seg
-    x = x + 1
-    space = not left
+    if box.x + 2 > box.w then newline(box) end
+    if left and box.space and box.x > 0 then box.line[#box.line + 1] = { " ", nil, nil, st.bg } box.x = box.x + 1 end
+    if box.x == 0 then box.lineStyle = st end
+    box.line[#box.line + 1] = seg
+    box.x = box.x + 1
+    box.space = not left
   end
-  local function text(s)
-    if now().hidden then return end
+  local function text(box, s, st)
+    if st.hidden then return end
     s = entities(s)
-    if s:match("^%s") then space = true end
+    if s:match("^%s") then box.space = true end
     for word, ws in s:gmatch("(%S+)(%s*)") do
-      add(word)
-      space = ws ~= ""
+      add(box, word, st)
+      box.space = ws ~= ""
     end
   end
 
-  -- put the collected table on the page as columns; if it cannot fit, cell by cell
-  local function endTable()
-    local g = grid
-    grid, cell = nil, nil
-    if not g then return end
-    local widths, columns = {}, 0
-    for _, row in ipairs(g) do
-      columns = math.max(columns, #row)
-      for i, c in ipairs(row) do
-        local n = -1
-        for _, s in ipairs(c) do n = n + #s[1] + 1 end
-        widths[i] = math.max(widths[i] or 1, n)
-      end
+  local function trim(rows)
+    while rows[1] and #rows[1] == 0 do table.remove(rows, 1) end
+    while rows[#rows] and #rows[#rows] == 0 do rows[#rows] = nil end
+    return rows
+  end
+  -- append a row of a child box to `row`, filled up to exactly w cells
+  local function fill(row, source, w, bg)
+    local used = 0
+    for _, s in ipairs(source or {}) do
+      if used + #s[1] > w then break end
+      s[4] = s[4] or bg
+      row[#row + 1] = s
+      used = used + #s[1]
     end
-    local function total()
-      local n = columns - 1
-      for i = 1, columns do n = n + (widths[i] or 1) end
-      return n
+    if used < w then row[#row + 1] = spaces(w - used, bg) end
+  end
+
+  local function computed(node, parent, nav)
+    local tag, attr = node.tag, node.attr
+    local st = CSS.style(rules, tag, attr, parent)
+    if tag == "button" then st.button = true end
+    st.button = st.button or parent.button
+    if tag == "h1" and not st.own then st.bg, st.fg = colors.blue, colors.white end
+    if tag == "h1" or tag == "h2" then st.heading = true end
+    if not st.own and not paper and (tag == "nav" or tag == "header" or tag == "pre" or tag == "blockquote") then
+      st.bg, st.own = colors.lightGray, colors.lightGray
     end
-    local fits = not big and columns > 1 and columns <= 6 and columns * 5 <= CW
-    while fits and total() > CW do
-      local worst = 1
-      for i = 2, columns do if (widths[i] or 1) > (widths[worst] or 1) then worst = i end end
-      widths[worst] = widths[worst] - 1
+    if (tag == "h2" or tag == "h3") and st.fg == parent.fg then st.fg = colors.purple end
+    if brand and (tag == "header" or tag == "nav" or tag == "h1") then
+      st.bg, st.fg, st.own = colors.magenta, brandInk, colors.magenta
     end
-    for r, row in ipairs(g) do
-      local wrapped, height = {}, 1
-      for i, c in ipairs(row) do
-        local room = fits and widths[i] or CW
-        local out, used = { {} }, 0
-        for _, s in ipairs(c) do
-          local word = s[1]
-          repeat
-            local part = word:sub(1, room)
-            word = word:sub(room + 1)
-            if used > 0 and used + 1 + #part > room then out[#out + 1], used = {}, 0 end
-            local current = out[#out]
-            if used > 0 then current[#current + 1] = { " ", nil, s[3], s[4] } used = used + 1 end
-            current[#current + 1] = { part, s[2], s[3], s[4] }
-            used = used + #part
-          until word == ""
-        end
-        wrapped[i], height = out, math.max(height, #out)
-      end
-      if fits then
-        for h = 1, height do
-          local joined = {}
-          for i = 1, columns do
-            local used = 0
-            for _, s in ipairs(wrapped[i] and wrapped[i][h] or {}) do joined[#joined + 1] = s used = used + #s[1] end
-            if i < columns then joined[#joined + 1] = { string.rep(" ", widths[i] - used + 1), nil, nil, paper } end
-          end
-          lines[#lines + 1] = joined
-        end
-      else
-        for i = 1, #row do
-          for _, part in ipairs(wrapped[i]) do if #part > 0 then put(part, root) end end
+    st.classes = {}
+    for class in (CSS.attr(attr:lower(), "class") or ""):gmatch("%S+") do
+      st.classes[class] = true
+      local part = class:match("^col%-%a%a%-(%d+)$") or class:match("^col%-(%d+)$")
+      if part then st.pct = st.pct or math.floor(tonumber(part) * 100 / 12) end
+    end
+    if reading then
+      -- the site's colours are dropped; blocks that look like clutter are hidden
+      if tag ~= "h1" then st.fg, st.bg, st.own = parent.fg, parent.bg, nil end
+      st.center, st.border, st.classes, st.display = false, nil, {}, nil
+      if tag ~= "body" and tag ~= "article" and tag ~= "main" then
+        local names = (CSS.attr(attr, "class") or "") .. " " .. (CSS.attr(attr, "id") or "")
+        for word in names:lower():gmatch("%a+") do
+          if JUNK[word] then st.hidden = true break end
         end
       end
-      if r % 50 == 0 then pause() end
+    end
+    return st
+  end
+
+  local walk, element
+
+  function walk(box, node, st)
+    for _, kid in ipairs(node.kids) do
+      if made > 3000 then return end
+      if kid.text then text(box, kid.text, st) else element(box, kid, st) end
     end
   end
 
-  local pos, count, intitle, nav = 1, 0, false, 0
-  while true do
-    local a, b, close, tag, attr = html:find("<(/?)([%a!][%w]*)([^>]*)>", pos)
-    local chunk = html:sub(pos, (a or 0) - 1)
-    if intitle then title = latin(entities(chunk)) elseif chunk ~= "" then text(chunk) end
-    if not a then break end
-    pos = b + 1
-    tag = tag:lower()
-    local opening = close == ""
-    intitle = tag == "title" and opening
-    if tag == "nav" then nav = math.max(0, nav + (opening and 1 or -1)) end
+  local columns
 
-    if tag == "table" then
-      if opening then
-        if grid then endTable() else newline() grid = {} end  -- nested tables fall back to a plain list
-      else endTable() end
-    elseif grid and tag == "tr" then
-      if opening then grid[#grid + 1] = {} end
-      cell = nil
-    elseif grid and (tag == "td" or tag == "th") then
-      cell = nil
-      if opening then
-        if #grid == 0 then grid[1] = {} end
-        cell = {}
-        grid[#grid][#grid[#grid] + 1] = cell
+  local function flexed(st)
+    if st.column then return false end
+    if st.display == "flex" or st.display == "inline-flex" then return true end
+    if st.display == "grid" then return (st.tracks or 2) > 1 end
+    return not st.display and st.classes ~= nil and (st.classes.row or st.classes.columns) == true
+  end
+
+  -- a child box as a list of rows of its own
+  local function inner(node, st, w, nav, flex, list)
+    local box = newBox(w, st, nav)
+    box.list = list
+    if not (flex and columns(box, node, st)) then walk(box, node, st) end
+    finish(box)
+    return trim(box.rows)
+  end
+
+  -- put finished columns side by side into the box
+  local function beside(box, cols, widths, bg)
+    local height = 0
+    for _, rows in ipairs(cols) do height = math.max(height, #rows) end
+    for h = 1, height do
+      local row = {}
+      for i, rows in ipairs(cols) do
+        fill(row, rows[h], widths[i], bg)
+        if i < #cols then row[#row + 1] = spaces(1, bg) end
       end
-    elseif BLOCK[tag] then
-      if tag == "li" and nav > 0 then
-        if opening and x > 0 then space = true add("|") space = true end
-      elseif not (nav > 0 and (tag == "ul" or tag == "ol")) and not (now().hidden) then
-        newline(tag == "p" or tag:match("^h%d$") ~= nil)
-      end
-    elseif tag == "td" or tag == "th" then
-      space = true
+      push(box, row)
     end
+  end
 
-    if not VOID[tag] and tag:sub(1, 1) ~= "!" then
-      if opening and attr:sub(-1) ~= "/" then
-        -- a new paragraph or item ends the unclosed one before it
-        if (tag == "p" or tag == "li" or tag == "tr" or tag == "td") and now().tag == tag then stack[#stack] = nil end
-        if #stack < 60 then
-          local st = CSS.style(rules, tag, attr, now())
-          if tag == "button" then st.button = true end
-          if tag == "h1" and not st.own then st.bg, st.fg = colors.blue, colors.white end
-          if tag == "h1" or tag == "h2" then st.heading = true end
-          if not st.own and not paper and (tag == "nav" or tag == "header" or tag == "pre" or tag == "blockquote") then
-            st.bg = colors.lightGray
-          end
-          if (tag == "h2" or tag == "h3") and st.fg == now().fg then st.fg = colors.purple end
-          if brand and (tag == "header" or tag == "nav" or tag == "h1") then
-            st.bg, st.fg, st.own = colors.magenta, brandInk, colors.magenta
-          end
-          if reading then
-            -- the site's colours are dropped; blocks that look like clutter are hidden
-            if tag ~= "h1" then st.fg, st.bg, st.own = now().fg, now().bg, nil end
-            st.center = false
-            if tag ~= "body" and tag ~= "article" and tag ~= "main" then
-              local names = (CSS.attr(attr, "class") or "") .. " " .. (CSS.attr(attr, "id") or "")
-              for word in names:lower():gmatch("%a+") do
-                if JUNK[word] then st.hidden = true break end
-              end
-            end
-          end
-          stack[#stack + 1] = st
-          if tag == "button" then edge(true) space = false end
-        end
-      elseif not opening then
-        if tag == "button" and now().tag == "button" then edge(false) end
-        for i = #stack, 2, -1 do
-          if stack[i].tag == tag then
-            for j = #stack, i, -1 do stack[j] = nil end
-            break
-          end
-        end
-      end
+  -- framed card, or a panel filled with its background colour
+  local function card(box, node, st, framed)
+    finish(box, true)
+    local w = box.w
+    local bg = st.bg or paper or colors.white
+    local pad = framed and 2 or 1
+    local rows = inner(node, st, w - pad * 2, box.nav, flexed(st) and not box.nav)
+    if #rows == 0 then return end
+    local outer = box.st.bg or paper or colors.white
+    local rim = (bg == colors.gray) and colors.lightGray or colors.gray
+    local function ch(c, fg, back) return { c, nil, fg, back, img = true } end
+    if framed then
+      push(box, { ch("\151", rim, bg), ch(string.rep("\131", w - 2), rim, bg), ch("\148", outer, rim) })
     end
+    for _, source in ipairs(rows) do
+      local row = framed and { ch("\149", rim, bg), spaces(1, bg) } or { spaces(1, bg) }
+      fill(row, source, w - pad * 2, bg)
+      row[#row + 1] = spaces(1, bg)
+      if framed then row[#row + 1] = ch("\149", bg, rim) end
+      push(box, row)
+    end
+    if framed then
+      push(box, { ch("\138", bg, rim), ch(string.rep("\143", w - 2), bg, rim), ch("\133", bg, rim) })
+    end
+    box.scanned = #box.rows
+    newline(box, true)
+  end
 
-    if tag == "form" then
-      form = nil
-      if opening then
-        local action = entities(CSS.attr(attr, "action") or "")
-        form = { fields = {}, post = (CSS.attr(attr, "method") or ""):lower() == "post",
-          action = action == "" and base or resolve(base, action) }
-      end
-    elseif tag == "button" then
-      if opening and not now().hidden then
-        local kind = (CSS.attr(attr, "type") or "submit"):lower()
-        local c = { kind = kind, form = form, name = CSS.attr(attr, "name"), value = entities(CSS.attr(attr, "value") or "") }
-        if form and kind == "submit" then form.fields[#form.fields + 1] = c end
-        if not link then link, buttonLink = clickable(c, "Button"), true end
-      elseif buttonLink then
-        link, buttonLink = nil, false
-      end
-    elseif (tag == "textarea" or tag == "select") and opening then
-      local from, to = html:find("</" .. anyCase(tag) .. "%s*>", pos)
-      local inner = html:sub(pos, (from or #html + 1) - 1)
-      pos = (to or #html) + 1
-      local hidden = now().hidden
-      if stack[#stack].tag == tag then stack[#stack] = nil end
-      local c
-      if tag == "textarea" then
-        c = field("textarea", attr, entities(inner))
+  -- flex and grid containers; returns false when they are better shown one under another
+  function columns(box, node, st)
+    local items = {}
+    for _, kid in ipairs(node.kids) do
+      if kid.tag and not VOID[kid.tag] then items[#items + 1] = kid
+      elseif kid.tag or kid.text:find("%S") then return false end
+    end
+    local w, scale = box.w, big and 2 or 1
+    local least = 12 * scale
+    local fit = math.floor((w + 1) / (least + 1))
+    if #items < 2 then return false end
+    local styles, hidden, all = {}, {}, items
+    items = {}
+    for _, item in ipairs(all) do
+      local own = computed(item, st)
+      if own.hidden then hidden[#hidden + 1] = item
       else
-        local options, chosen = {}, 1
-        for oattr, label in inner:gmatch("<[Oo][Pp][Tt][Ii][Oo][Nn]([^>]*)>([^<]*)") do
-          label = entities(label):gsub("%s+", " "):match("^%s*(.-)%s*$")
-          local v = CSS.attr(oattr, "value")
-          options[#options + 1] = { label = latin(label), value = v and entities(v) or label }
-          if oattr:lower():find("selected") then chosen = #options end
-        end
-        c = field("select", attr, chosen)
-        c.options = options
+        items[#items + 1] = item
+        styles[#items] = own
       end
-      if not hidden then
-        local shown
-        if c.kind == "select" then
-          shown = "[" .. (c.options[c.value] and c.options[c.value].label or ""):sub(1, 16) .. " v]"
-        end
-        local outer = link
-        link = clickable(c, c.name or "Field")
-        space = true
-        if c.kind == "select" then
-          for word in shown:gmatch("%S+") do add(word) space = true end
-        else
-          add(F.box(c.value))
-          space = true
-        end
-        link = outer
+    end
+    if #items < 2 then return false end
+    local groups = {}
+    local grid = st.display == "grid" or st.display == "inline-grid"
+    local flexible = {}
+    if not grid then
+      local want, total = {}, #items - 1
+      for i, item in ipairs(items) do
+        local n = styles[i].pct and math.floor(w * styles[i].pct / 100) or F.L.natural(item) * scale + 2
+        want[i] = math.max(6, math.min(w, n))
+        total = total + want[i]
       end
+      if total <= w then
+        local spare = math.floor((w - total) / #items)
+        for i = 1, #items do want[i] = want[i] + spare end
+        groups[1], flexible[1] = items, want
+      elseif #items <= fit then
+        F.L.shrink(want, w, least)
+        local sum = #items - 1
+        for i = 1, #items do sum = sum + want[i] end
+        if sum <= w then groups[1], flexible[1] = items, want end
+      end
+    end
+    if not groups[1] then
+      local per = math.min(fit, #items, grid and (st.tracks or #items) or fit)
+      per = math.max(1, per)  -- a narrow window: one under another
+      local each = math.floor((w - per + 1) / per)
+      for i, item in ipairs(items) do
+        local g = math.floor((i - 1) / per) + 1
+        groups[g] = groups[g] or {}
+        flexible[g] = flexible[g] or {}
+        groups[g][#groups[g] + 1] = item
+        flexible[g][#flexible[g] + 1] = each
+      end
+    end
+    finish(box, true)
+    for _, item in ipairs(hidden) do element(box, item, st) end
+    local i = 0
+    for g, group in ipairs(groups) do
+      local cols = {}
+      for c, item in ipairs(group) do
+        i = i + 1
+        -- the column holds the element itself, so its frame and colours are kept
+        cols[c] = inner({ kids = { item } }, st, flexible[g][c], box.nav)
+      end
+      beside(box, cols, flexible[g], st.bg)
+      if g < #groups then push(box, {}) end
+      if made > 3000 then break end
+    end
+    box.scanned = #box.rows
+    newline(box, true)
+    return true
+  end
+
+  local function tableBox(box, node, st)
+    local grid, caption = {}, {}
+    local function collect(parent, style)
+      local loose
+      for _, kid in ipairs(parent.kids) do
+        if kid.tag == "tr" then
+          loose = nil
+          local row = { st = computed(kid, style) }
+          for _, c in ipairs(kid.kids) do
+            if c.tag then row[#row + 1] = c end
+          end
+          if #row > 0 and not row.st.hidden then grid[#grid + 1] = row end
+        elseif kid.tag == "td" or kid.tag == "th" then
+          if not loose then loose = { st = style } grid[#grid + 1] = loose end
+          loose[#loose + 1] = kid
+        elseif kid.tag == "thead" or kid.tag == "tbody" or kid.tag == "tfoot" then collect(kid, computed(kid, style))
+        elseif kid.tag or kid.text:find("%S") then caption[#caption + 1] = kid
+        end
+      end
+    end
+    collect(node, st)
+    finish(box, true)
+    if #caption > 0 then walk(box, { kids = caption }, st) finish(box) end
+    local w, scale = box.w, big and 2 or 1
+    local count, widths = 0, {}
+    local function span(c) return math.max(1, math.min(12, tonumber(CSS.attr(c.attr, "colspan")) or 1)) end
+    for _, row in ipairs(grid) do
+      local i = 0
+      for _, c in ipairs(row) do
+        local s = span(c)
+        if s == 1 then widths[i + 1] = math.max(widths[i + 1] or 1, math.min(w, F.L.natural(c) * scale)) end
+        i = i + s
+      end
+      count = math.max(count, i)
+    end
+    for i = 1, count do widths[i] = widths[i] or 1 end
+    local least = 5 * scale
+    local fits = count > 1 and count * (least + 1) - 1 <= w and F.L.shrink(widths, w, least) <= w
+    for r, row in ipairs(grid) do
+      local cols, used, i = {}, {}, 0
+      for _, c in ipairs(row) do
+        local s = span(c)
+        local room = w
+        if fits then
+          room = s - 1
+          for k = i + 1, i + s do room = room + (widths[k] or 0) end
+        end
+        i = i + s
+        local cst = computed(c, row.st)
+        local rows = inner(c, cst, room, box.nav)
+        if fits then cols[#cols + 1], used[#used + 1] = rows, room
+        else for _, part in ipairs(rows) do push(box, part) end end
+      end
+      if fits then beside(box, cols, used, row.st.bg) end
+      if r % 30 == 0 then pause() end
+      if made > 3000 then break end
+    end
+    box.scanned = #box.rows
+    newline(box, true)
+  end
+
+  -- list item: the marker hangs left of the text, nested lists move further right
+  local function item(box, node, st, mark)
+    finish(box)
+    local indent = #mark + 1
+    local rows = inner(node, st, box.w - indent, box.nav, false, box.list)
+    for i, source in ipairs(rows) do
+      local row = { { i == 1 and mark .. " " or string.rep(" ", indent), nil, ink(st.fg, st.bg), st.bg } }
+      for _, s in ipairs(source) do row[#row + 1] = s end
+      push(box, row)
+    end
+    box.scanned = #box.rows
+  end
+
+  local function input(box, node, st)
+    local attr, form = node.attr, node.form
+    local kind = (CSS.attr(attr, "type") or "text"):lower()
+    local value = entities(CSS.attr(attr, "value") or "")
+    local c
+    if kind == "checkbox" or kind == "radio" then
+      c = field(kind, attr, attr:lower():find("%schecked") ~= nil, form)
+      c.on = value ~= "" and value or "on"
+    else
+      c = field(kind, attr, value, form)
+    end
+    -- a hidden field is sent with the form but never drawn
+    if kind == "hidden" or st.hidden then return end
+    st.button = true
+    local outer = link
+    link = clickable(c, c.name or kind)
+    box.space = true
+    edge(box, st, true)
+    box.space = false
+    if kind == "submit" or kind == "button" or kind == "reset" or kind == "image" then
+      text(box, value ~= "" and value or "OK", st)
+    elseif kind == "checkbox" or kind == "radio" then add(box, c.value and "[x]" or "[ ]", st)
+    else
+      local shown = c.value
+      if kind == "password" then shown = string.rep("*", #shown) end
+      if shown == "" then shown = latin(CSS.attr(attr, "placeholder") or "")
+      elseif F.values[c.n] == nil then shown = latin(shown) end
+      add(box, F.box(shown, box.w - 4), st)
+    end
+    edge(box, st, false)
+    link = outer
+    box.space = true
+  end
+
+  local function choice(box, node, st)
+    local attr = node.attr
+    local c
+    if node.tag == "textarea" then
+      c = field("textarea", attr, entities(node.inner), node.form)
+    else
+      local options, chosen = {}, 1
+      for oattr, label in node.inner:gmatch("<[Oo][Pp][Tt][Ii][Oo][Nn]([^>]*)>([^<]*)") do
+        label = entities(label):gsub("%s+", " "):match("^%s*(.-)%s*$")
+        local v = CSS.attr(oattr, "value")
+        options[#options + 1] = { label = latin(label), value = v and entities(v) or label }
+        if oattr:lower():find("selected") then chosen = #options end
+      end
+      c = field("select", attr, chosen, node.form)
+      c.options = options
+    end
+    if st.hidden then return end
+    local outer = link
+    link = clickable(c, c.name or "Field")
+    box.space = true
+    if c.kind == "select" then
+      local shown = "[" .. (c.options[c.value] and c.options[c.value].label or ""):sub(1, math.max(3, math.min(16, box.w - 4))) .. " v]"
+      for word in shown:gmatch("%S+") do add(box, word, st) box.space = true end
+    else
+      add(box, F.box(c.value, box.w - 4), st)
+      box.space = true
+    end
+    link = outer
+  end
+
+  local function image(box, node, st)
+    if st.hidden then return end
+    local alt = CSS.attr(node.attr, "alt")
+    local src = CSS.attr(node.attr, "src")
+    local target = src and resolve(base, entities(src))
+    local ext = target and extension(target)
+    if ext and CONVERT[ext] then target, ext = converted(target), "png" end
+    local img = target and images[target]
+    if img and img.pixels or img and img.rows then
+      newline(box)
+      for _, row in ipairs(cells(img, box.w, link)) do
+        for _, seg in ipairs(row) do seg.pic = img end
+        if st.center and #row < box.w then
+          table.insert(row, 1, spaces(math.floor((box.w - #row) / 2), st.bg))
+        end
+        push(box, row)
+      end
+    else
+      if ext and KIND[ext] and img == nil and #wanted < 11 then wanted[#wanted + 1] = target end
+      if alt and alt ~= "" then text(box, " [" .. alt .. "] ", st) end
+    end
+  end
+
+  local visited = 0
+  function element(box, node, parent)
+    visited = visited + 1
+    if visited % 300 == 0 then pause() end
+    local tag = node.tag
+    local st = computed(node, parent, box.nav)
+    if tag == "input" then return input(box, node, st) end
+    if tag == "textarea" or tag == "select" then return choice(box, node, st) end
+    if tag == "img" then return image(box, node, st) end
+    if tag == "br" then if not st.hidden then newline(box) end return end
+    if tag == "hr" then
+      if not st.hidden then
+        finish(box)
+        push(box, { { string.rep("\140", box.w), nil, colors.lightGray, st.bg or paper or colors.white, img = true } })
+        box.scanned = #box.rows
+      end
+      return
     end
 
     if tag == "a" then
-      link = nil
-      local href = opening and CSS.attr(attr, "[Hh][Rr][Ee][Ff]")
+      local outer = link
+      local href = CSS.attr(node.attr, "href")
       local target = href and resolve(base, entities(href))
+      link = nil
       if target then
         links[#links + 1] = target
         link = #links
       end
-    elseif tag == "li" and opening and nav == 0 and not now().hidden then
-      add("*") space = true
-    elseif tag == "hr" and not now().hidden and not cell then
-      newline()
-      lines[#lines + 1] = { { string.rep("\140", CW), nil, colors.lightGray, paper or colors.white, img = true } }
-    elseif tag == "input" then
-      local kind = (CSS.attr(attr, "type") or "text"):lower()
-      local value = entities(CSS.attr(attr, "value") or "")
-      if kind == "checkbox" or kind == "radio" then
-        local c = field(kind, attr, attr:lower():find("%schecked") ~= nil)
-        c.on = value ~= "" and value or "on"
+      if st.display == "block" and not st.hidden then
+        finish(box)
+        walk(box, node, st)
+        finish(box)
       else
-        field(kind, attr, value)
+        walk(box, node, st)
       end
-      -- a hidden field is sent with the form but never drawn
-      local c = form and form.fields[#form.fields] or nil
-      if not c or c.n ~= count_ then c = { kind = kind, n = count_, value = F.values[count_] or value, name = CSS.attr(attr, "name") } end
-      if kind ~= "hidden" and not now().hidden then
-        local st = CSS.style(rules, "input", attr, now())
-        if not st.hidden then
-          st.button = true
-          stack[#stack + 1] = st
-          local outer = link
-          link = clickable(c, c.name or kind)
-          space = true
-          edge(true)
-          space = false
-          if kind == "submit" or kind == "button" or kind == "reset" or kind == "image" then
-            text(value ~= "" and value or "OK")
-          elseif kind == "checkbox" or kind == "radio" then add(c.value and "[x]" or "[ ]")
-          else
-            local shown = c.value
-            if kind == "password" then shown = string.rep("*", #shown) end
-            if shown == "" then shown = latin(CSS.attr(attr, "placeholder") or "")
-            elseif F.values[c.n] == nil then shown = latin(shown) end
-            add(F.box(shown))
-          end
-          edge(false)
-          link = outer
-          stack[#stack] = nil
-          space = true
-        end
-      end
-    elseif tag == "img" and not now().hidden then
-      local alt = CSS.attr(attr, "alt")
-      local src = CSS.attr(attr, "src")
-      local target = src and resolve(base, entities(src))
-      local ext = target and extension(target)
-      if ext and CONVERT[ext] then target, ext = converted(target), "png" end
-      local img = target and images[target]
-      if img and img.pixels or img and img.rows then
-        if not cell then
-          newline()
-          for _, row in ipairs(cells(img, CW, link)) do
-            for _, seg in ipairs(row) do seg.pic = img end
-            if now().center and #row < CW then
-              table.insert(row, 1, { string.rep(" ", math.floor((CW - #row) / 2)), nil, nil, now().bg })
-            end
-            lines[#lines + 1] = row
-          end
-        end
-      else
-        if ext and KIND[ext] and img == nil and #wanted < 11 then wanted[#wanted + 1] = target end
-        if alt and alt ~= "" then text(" [" .. alt .. "] ") end
-      end
+      link = outer
+      return
     end
-    count = count + 1
-    if count % 400 == 0 then pause() end
-    if #lines > 3000 then break end
+    if tag == "button" then
+      if st.hidden then return end
+      local kind = (CSS.attr(node.attr, "type") or "submit"):lower()
+      local c = { kind = kind, form = node.form, name = CSS.attr(node.attr, "name"),
+        value = entities(CSS.attr(node.attr, "value") or "") }
+      if node.form and kind == "submit" then node.form.fields[#node.form.fields + 1] = c end
+      local outer = link
+      if not link then link = clickable(c, "Button") end
+      edge(box, st, true)
+      box.space = false
+      walk(box, node, st)
+      edge(box, st, false)
+      link = outer
+      return
+    end
+
+    -- hidden parts are still walked: their form fields are sent too
+    if st.hidden then return walk(box, node, st) end
+
+    -- a menu in <nav> stays on one line: Home | News | About
+    local inNav = box.nav or tag == "nav"
+    if inNav and (tag == "ul" or tag == "ol" or tag == "li") then
+      if tag == "li" and box.x > 0 then box.space = true add(box, "|", st) box.space = true end
+      return walk(box, node, st)
+    end
+    local outerNav = box.nav
+    box.nav = inNav
+
+    local isBlock = F.L.block[tag] or st.display == "block" or st.display == "flex" or st.display == "grid"
+    if st.display == "inline" or st.display == "inline-block" or st.display == "inline-flex" then isBlock = false end
+    local blank = tag == "p" or tag:match("^h%d$") ~= nil or (tag == "ul" or tag == "ol") and not box.list
+
+    local framed = not reading and (F.L.container[tag] or tag == "div") and box.w >= 14
+      and (st.border or st.classes.card or st.classes.panel or tag == "fieldset")
+    local panel = not framed and F.L.container[tag] and st.own and st.own ~= paper and box.w >= 14
+
+    if tag == "table" then tableBox(box, node, st)
+    elseif tag == "li" and box.w >= 12 then
+      local mark = "*"
+      if box.list and box.list.ordered then
+        box.list.n = box.list.n + 1
+        mark = box.list.n .. "."
+      end
+      item(box, node, st, mark)
+    elseif framed or panel then card(box, node, st, framed)
+    elseif flexed(st) and not inNav and columns(box, node, st) then
+    elseif tag == "ul" or tag == "ol" then
+      finish(box, blank)
+      local outer = box.list
+      box.list = { ordered = tag == "ol", n = 0 }
+      walk(box, node, st)
+      box.list = outer
+      finish(box, blank)
+    elseif isBlock then
+      finish(box, blank)
+      walk(box, node, st)
+      finish(box, blank)
+    else
+      if tag == "td" or tag == "th" then box.space = true end
+      walk(box, node, st)
+    end
+    box.nav = outerNav
   end
-  endTable()
-  newline()
-  F.findCommands(paper)
+
+  local page_ = newBox(CW, root)
+  walk(page_, tree, root)
+  finish(page_)
+  lines = page_.rows
 end
 
 local RECENT, recent = ".surf.recent", {}

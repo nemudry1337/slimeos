@@ -5,17 +5,6 @@ local screen, wm, dialog, system, store = ...
 
 local CHUNK_BYTES = 8192 -- 65536 samples, about 1.37 seconds at 48 kHz
 local BYTES_PER_SECOND = 6000 -- 48000 samples/s, 8 samples per byte
-local VIZ_BANDS = 16
-local VIZ_FRAMES = 8
-local VIZ_WINDOW = 512
-local VIZ_TICK = 0.1
-
-local VIZ_COEFF = {}
-for i = 1, VIZ_BANDS do
-	local t = (i - 1) / (VIZ_BANDS - 1)
-	local freq = 70 * (6500 / 70) ^ t
-	VIZ_COEFF[i] = 2 * math.cos(2 * math.pi * freq / 48000)
-end
 
 local nativeDfpwm = nil
 if type(require) == "function" then
@@ -111,205 +100,6 @@ local function clamp(v, lo, hi)
 		return hi
 	end
 	return v
-end
-
-local function vizActive(st)
-	for i = 1, VIZ_BANDS do
-		if (st.vizBars and (st.vizBars[i] or 0)) > 0.001 then
-			return true
-		end
-	end
-	return false
-end
-
-local function scheduleTimer(win)
-	local st = win.state
-	if st and st.timer == nil and (st.status == "playing" or vizActive(st)) then
-		st.timer = os.startTimer(VIZ_TICK)
-	end
-end
-
-local function analyzeViz(pcm)
-	local n = #pcm
-	if n <= 0 then
-		return nil
-	end
-	local peak = 0
-	local step = math.max(1, math.floor(n / 2048))
-	for i = 1, n, step do
-		local value = pcm[i]
-		if type(value) == "number" then
-			local a = value < 0 and -value or value
-			if a > peak then
-				peak = a
-			end
-		end
-	end
-	local scale = 1
-	if peak > 512 then
-		scale = 32768
-	elseif peak > 2 then
-		scale = 128
-	end
-	local frames = {}
-	local window = math.min(VIZ_WINDOW, n)
-	local samples = {}
-	for f = 1, VIZ_FRAMES do
-		local center = math.floor((f - 0.5) * n / VIZ_FRAMES) + 1
-		local start = math.max(1, center - math.floor(window / 2))
-		local stop = math.min(n, start + window - 1)
-		start = math.max(1, stop - window + 1)
-		local len = stop - start + 1
-		if len > 0 then
-			local energy = 0
-			for i = 1, len do
-				local value = pcm[start + i - 1]
-				if type(value) ~= "number" then
-					value = 0
-				end
-				value = value / scale
-				samples[i] = value
-				energy = energy + value * value
-			end
-			local rms = math.sqrt(energy / len)
-			local frame = {}
-			local norm = 2 / len
-			for b = 1, VIZ_BANDS do
-				local coeff = VIZ_COEFF[b]
-				local s1, s2 = 0, 0
-				for i = 1, len do
-					local s0 = samples[i] + coeff * s1 - s2
-					s2 = s1
-					s1 = s0
-				end
-				local power = s1 * s1 + s2 * s2 - coeff * s1 * s2
-				if power < 0 then
-					power = 0
-				end
-				local amp = math.sqrt(power) * norm
-				local spec = math.sqrt(clamp(amp, 0, 1)) * 1.45
-				frame[b] = clamp(spec * 0.85 + rms * 0.45, 0, 1)
-			end
-			frames[f] = frame
-		end
-	end
-	if #frames == 0 then
-		return nil
-	end
-	return frames
-end
-
-local function updateViz(win)
-	local st = win.state
-	local bars = st.vizBars
-	if not bars then
-		bars = {}
-		st.vizBars = bars
-	end
-	local q = st.vizQueue
-	if not q then
-		q = {}
-		st.vizQueue = q
-	end
-	local t = now()
-	while #q > 0 and t >= q[1].start + q[1].dur do
-		table.remove(q, 1)
-	end
-	local target = nil
-	if st.status == "playing" then
-		for i = 1, #q do
-			local seg = q[i]
-			if t >= seg.start and t < seg.start + seg.dur and seg.frames and #seg.frames > 0 then
-				local frac = clamp((t - seg.start) / seg.dur, 0, 0.9999)
-				local idx = clamp(math.floor(frac * #seg.frames) + 1, 1, #seg.frames)
-				target = seg.frames[idx]
-				break
-			end
-		end
-	end
-	for i = 1, VIZ_BANDS do
-		local cur = bars[i] or 0
-		local tgt = target and (target[i] or 0) or 0
-		if tgt > cur then
-			cur = cur + (tgt - cur) * 0.55
-		else
-			cur = cur * 0.78
-		end
-		if cur < 0.01 then
-			cur = 0
-		end
-		bars[i] = cur
-	end
-end
-
-local function vizColor(rows, dist)
-	local frac = dist / rows
-	if frac <= 0.45 then
-		return colors.lime
-	elseif frac <= 0.75 then
-		return colors.yellow
-	end
-	return colors.red
-end
-
-local function buildVisualizer(L, st)
-	local list = L.list
-	local rows = list.rows
-	if rows <= 0 or list.w <= 0 or not st.vizBars then
-		return nil
-	end
-	local count = math.min(VIZ_BANDS, list.w)
-	if count < 1 then
-		return nil
-	end
-	local slot = list.w / count
-	local bw = slot >= 3.4 and 2 or 1
-	local bars, map = {}, {}
-	local bottom = list.y + rows - 1
-	for i = 1, count do
-		local b0 = math.floor((i - 1) * VIZ_BANDS / count) + 1
-		local b1 = math.max(b0, math.floor(i * VIZ_BANDS / count))
-		local value = 0
-		for b = b0, b1 do
-			local v = st.vizBars[b] or 0
-			if v > value then
-				value = v
-			end
-		end
-		local h = math.floor(value * rows + 0.5)
-		if h > rows then
-			h = rows
-		end
-		if h > 0 then
-			local slotStart = list.x + math.floor((i - 1) * list.w / count)
-			local slotEnd = list.x + math.floor(i * list.w / count) - 1
-			if slotEnd < slotStart then
-				slotEnd = slotStart
-			end
-			local x0 = slotStart + math.floor((slotEnd - slotStart + 1 - bw) / 2)
-			local x1 = math.min(slotEnd, x0 + bw - 1)
-			bars[#bars + 1] = { x0 = x0, x1 = x1, h = h }
-			for x = x0, x1 do
-				map[x] = h
-			end
-		end
-	end
-	return { bars = bars, map = map, bottom = bottom, rows = rows }
-end
-
-local function drawVisualizer(c, L, viz)
-	if not viz then
-		return
-	end
-	local bottom = viz.bottom
-	local rows = viz.rows
-	for _, bar in ipairs(viz.bars) do
-		local maxH = math.min(bar.h, rows)
-		for j = 1, maxH do
-			local color = vizColor(rows, j)
-			c:fill(bar.x0, bottom - j + 1, bar.x1 - bar.x0 + 1, 1, " ", color, color)
-		end
-	end
 end
 
 local function fit(s, width)
@@ -603,7 +393,6 @@ local function closeStream(win)
 	end
 	st.decoder = nil
 	st.pending = nil
-	st.vizQueue = nil
 end
 
 local function failPlayback(win, msg)
@@ -614,7 +403,6 @@ local function failPlayback(win, msg)
 	if st.path then
 		st.status = "stopped"
 	end
-	scheduleTimer(win)
 	if dialog and type(dialog.alert) == "function" then
 		dialog.alert("Slime Player", msg)
 	end
@@ -679,15 +467,14 @@ local function prefetchChunk(win)
 		return false
 	end
 	local startPos = st.pos
-	st.pending = { buf = pcm, start = startPos, finish = startPos + #data, viz = analyzeViz(pcm) }
+	st.pending = { buf = pcm, start = startPos, finish = startPos + #data }
 	st.pos = startPos + #data
 	return true
 end
 
 local function submitPending(win)
 	local st = win.state
-	local pending = st.pending
-	if not pending then
+	if not st.pending then
 		return false
 	end
 	local sp = findSpeaker()
@@ -695,7 +482,7 @@ local function submitPending(win)
 		failPlayback(win, "No speaker attached.\nAttach a speaker peripheral to play DFPWM audio.")
 		return false
 	end
-	local ok, res = pcall(sp.playAudio, pending.buf, currentVolume())
+	local ok, res = pcall(sp.playAudio, st.pending.buf, currentVolume())
 	if not ok then
 		failPlayback(win, "The speaker could not play audio:\n" .. tostring(res):sub(1, 160))
 		return false
@@ -703,24 +490,18 @@ local function submitPending(win)
 	if not res then
 		return false -- speaker buffer is full, retry on speaker_audio_empty
 	end
-	local dur = (pending.finish - pending.start) / BYTES_PER_SECOND
-	local startAt = math.max(now(), st.playEnd or 0)
-	st.playEnd = startAt + dur
-	st.queuedEnd = pending.finish
-	if pending.viz then
-		local q = st.vizQueue
-		if not q then
-			q = {}
-			st.vizQueue = q
-		end
-		q[#q + 1] = { frames = pending.viz, start = startAt, dur = dur }
-	end
+	local dur = (st.pending.finish - st.pending.start) / BYTES_PER_SECOND
+	st.playEnd = math.max(now(), st.playEnd or 0) + dur
+	st.queuedEnd = st.pending.finish
 	st.pending = nil
 	return true
 end
 
 local function startTicker(win)
-	scheduleTimer(win)
+	local st = win.state
+	if st.status == "playing" and st.timer == nil then
+		st.timer = os.startTimer(0.25)
+	end
 end
 
 local finishTrack, servicePlayback
@@ -783,7 +564,6 @@ local function startTrack(win, index, autoPlay)
 			return false
 		end
 		st.loading = { path = t.path, url = httpGet(t.url), play = autoPlay }
-		scheduleTimer(win)
 		return true
 	end
 	local ok, size = true, st.cloudData and #st.cloudData
@@ -801,7 +581,6 @@ local function startTrack(win, index, autoPlay)
 	if autoPlay then
 		return beginPlayback(win, 0)
 	end
-	scheduleTimer(win)
 	return true
 end
 
@@ -815,7 +594,6 @@ finishTrack = function(win)
 		st.status = "ended"
 		st.chunkStart = st.size or 0
 		st.pos = st.size or 0
-		scheduleTimer(win)
 	end
 end
 
@@ -848,7 +626,6 @@ local function pausePlayback(win)
 	st.chunkStart = resumeAt
 	st.pending = nil
 	st.status = "paused"
-	scheduleTimer(win)
 end
 
 local function stopPlayback(win)
@@ -863,7 +640,6 @@ local function stopPlayback(win)
 	if st.path then
 		st.status = "stopped"
 	end
-	scheduleTimer(win)
 end
 
 local function seekTo(win, byte)
@@ -1017,25 +793,7 @@ local function layoutFor(win, W, H)
 	return L
 end
 
-local function drawTrackText(c, x, y, text, baseFg, defaultBg, viz)
-	if not viz or not viz.map then
-		c:text(x, y, text, baseFg, defaultBg)
-		return
-	end
-	local dist = viz.bottom - y + 1
-	for i = 1, #text do
-		local cx = x + i - 1
-		local h = viz.map[cx]
-		local fg, bg = baseFg, defaultBg
-		if h and dist >= 1 and dist <= h then
-			bg = vizColor(viz.rows, dist)
-			fg = colors.black
-		end
-		c:text(cx, y, text:sub(i, i), fg, bg)
-	end
-end
-
-local function drawList(c, L, st, viz)
+local function drawList(c, L, st)
 	local list = L.list
 	local rows = list.rows
 	local n = #st.tracks
@@ -1053,8 +811,9 @@ local function drawList(c, L, st, viz)
 		scroll = clamp(scroll, 0, n - rows)
 	end
 	st.scroll = scroll
+	c:fill(list.x, list.y, list.w, rows, " ", colors.white, colors.black)
 	if n == 0 then
-		drawTrackText(c, list.x + 1, list.y, fit("No .dfpwm files", list.w - 1), colors.lightGray, colors.black, viz)
+		c:text(list.x + 1, list.y, fit("No .dfpwm files", list.w - 1), colors.lightGray, colors.black)
 		return
 	end
 	for r = 0, rows - 1 do
@@ -1063,30 +822,13 @@ local function drawList(c, L, st, viz)
 		if t then
 			local y = list.y + r
 			local isCur = st.current == idx
-			local selected = idx == sel
-			local name = fit(t.name, math.max(1, list.w - 2))
-			if selected then
-				c:fill(list.x, y, list.w, 1, " ", colors.white, colors.blue)
-				if viz and viz.map then
-					local dist = viz.bottom - y + 1
-					for x = list.x, list.x + list.w - 1 do
-						local h = viz.map[x]
-						if h and dist >= 1 and dist <= h then
-							c:fill(x, y, 1, 1, " ", colors.white, vizColor(viz.rows, dist))
-						end
-					end
-				end
-				if isCur then
-					drawTrackText(c, list.x, y, st.status == "paused" and "||" or "\16", colors.white, colors.blue, viz)
-				end
-				drawTrackText(c, list.x + 2, y, name, colors.white, colors.blue, viz)
-			else
-				local fg = isCur and colors.lightBlue or colors.white
-				if isCur then
-					drawTrackText(c, list.x, y, st.status == "paused" and "||" or "\16", fg, colors.black, viz)
-				end
-				drawTrackText(c, list.x + 2, y, name, fg, colors.black, viz)
+			local bg = idx == sel and colors.blue or colors.black
+			local fg = (isCur and idx ~= sel) and colors.lightBlue or colors.white
+			c:fill(list.x, y, list.w, 1, " ", fg, bg)
+			if isCur then
+				c:text(list.x, y, st.status == "paused" and "||" or "\16", fg, bg)
 			end
+			c:text(list.x + 2, y, fit(t.name, math.max(1, list.w - 2)), fg, bg)
 		end
 	end
 end
@@ -1234,17 +976,14 @@ local function drawWindow(win, c)
 	local st = win.state
 	local L = layoutFor(win, W, H)
 	local metal = colors.lightGray
-	local viz = buildVisualizer(L, st)
 
 	c:fill(1, 1, W, H, " ", colors.black, metal)
-	c:fill(L.list.x, L.list.y, L.list.w, L.list.rows, " ", colors.white, colors.black)
-	drawVisualizer(c, L, viz)
 
 	local t = st.current and st.tracks[st.current] or nil
 	local name = fit(t and t.name or "Slime Player", W - 2)
 	c:text(math.floor((W - #name) / 2) + 1, 1, name, colors.black, metal)
 
-	drawList(c, L, st, viz)
+	drawList(c, L, st)
 
 	local el, dur = elapsedTime(st), trackDuration(st)
 	local frac = (st.path and dur > 0) and clamp(el / dur, 0, 1) or 0
@@ -1336,8 +1075,6 @@ return function(path)
 		pending = nil,
 		timer = nil,
 		autoAdvance = true,
-		vizBars = {},
-		vizQueue = {},
 	}
 
 	local win = wm.createWindow({
@@ -1463,11 +1200,13 @@ return function(path)
 				return false
 			end
 			state.timer = nil
-			if state.status == "playing" then
-				servicePlayback(self)
+			if state.status ~= "playing" then
+				return false
 			end
-			updateViz(self)
-			scheduleTimer(self)
+			servicePlayback(self)
+			if state.status == "playing" then
+				startTicker(self)
+			end
 			return true
 		end,
 		onAudioEmpty = function(self)
@@ -1487,7 +1226,6 @@ return function(path)
 			stopSpeaker()
 			closeStream(self)
 			state.pending = nil
-			state.vizQueue = nil
 			if state.path then
 				state.status = "stopped"
 			end
