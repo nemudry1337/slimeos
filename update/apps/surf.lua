@@ -4348,6 +4348,15 @@ local function navigate(target, action)
   local hops = 0
   local function commit(final, html, image)
     local onward = html and not image and final ~= HOME and hops < 5 and F.refresh(html, final)
+    -- still on a FrogFind reader page: its "Browsing URL" field holds the real address
+    if html and not image and hops < 5 and final:match("^https?://[%w.]*frogfind%.com/+read%.php") then
+      local site = html:match('name="a"%s+value="([^"]+)"')
+      if site and site ~= "" then
+        site = site:gsub("&amp;", "&")
+        if not site:match("^https?://") then site = "https://" .. site end
+        onward = site
+      end
+    end
     if onward then
       hops = hops + 1
       request(onward, commit)
