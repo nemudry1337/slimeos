@@ -1305,6 +1305,23 @@ if k.drag then release() return true end
 return false
 end,
 onScroll = function(win, dir) pan(win, 0, dir * 3) end,
+onCopy = function(_, cut)
+local f = k.prompt or k.textEntry
+if f then
+local t = f.text
+if cut then f.text = "" end
+return t
+end
+selAction(cut and "cut" or "copy")
+end,
+onPaste = function(_, text)
+local f = k.prompt or k.textEntry
+if f then
+f.text = (f.text .. text:gsub("[^%w%p ]", "")):sub(1, k.prompt and 180 or 40)
+else
+selAction("paste")
+end
+end,
 onKey = function(win, av)
 if k.prompt then
 local b_ = k.prompt

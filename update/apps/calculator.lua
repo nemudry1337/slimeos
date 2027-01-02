@@ -132,6 +132,19 @@ return function()
     if x>=b.x and x<b.x+b.w and y>=b.y and y<b.y+b.h then activate(win.state,b.label);return end
    end
   end,
+  onCopy=function(win,cut)
+   local v=tostring(win.state.display or "0")
+   if cut then press(win.state,"C") end
+   return v
+  end,
+  onPaste=function(win,text)
+   local t=text:gsub("%s",""):gsub(",",".")
+   if t:match("^%-?%d+%.?%d*$") or t:match("^%-?%.%d+$") then
+    win.state.display,win.state.resetNext=t,false
+   elseif t:match("^[%d%.%+%-%*/=]+$") then
+    for ch in t:gmatch(".") do press(win.state,ch) end
+   end
+  end,
   onChar=function(win,ch)
    local u=ch:upper()
    if u:match("^[0-9%.%+%-%*/=C]$") then press(win.state,u);return true end

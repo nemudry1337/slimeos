@@ -1133,6 +1133,10 @@ return function(path)
 			local s = (state.scroll or 0) - (dir or 0)
 			state.scroll = clamp(s, 0, n - rows)
 		end,
+		onCopy = function(self)
+			local t = self.state.tracks[self.state.selected or 0]
+			return t and t.name
+		end,
 		onKey = function(self, key)
 			local state = self.state
 			if key == keys.enter or key == keys.numPadEnter then

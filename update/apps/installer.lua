@@ -605,6 +605,12 @@ else saveProgram(true) end
 return true
 end
 end,
+onCopy = function(w, cut)
+if st.step == "progress" then return end
+local txt = activeText()
+if cut then setActiveText("", 0) end
+return txt
+end,
 onPaste = function(w, text)
 if st.step == "progress" then return end
 local clean = tostring(text or ""):gsub("[\r\n]+", "")
