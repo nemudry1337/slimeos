@@ -1,11 +1,11 @@
 slimeos-update 1
-build 5
+build 6
 version 3.0
 date 2027-01-02
 file Finder 9306 2151684815
 file Imagewriter 1475 2720265229
 file Updater 16120 3258700604
-file System 104253 2901413810
+file System 105303 3479065374
 file Loader 27653 598001950
 app about 6433 643557886
 app calculator 4600 4162175051
