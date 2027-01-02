@@ -2379,7 +2379,8 @@ end
 -- shrink a true-colour picture by averaging, then dither it to the 16 screen colours
 local function dithered(img, pw, ph)
   nearest(0, 0, 0)
-  if img.grid and img.gridW == pw and img.gridT == themed and img.gridP == PAL then return img.grid end
+  local own = PAL.own and PAL or false
+  if img.grid and img.gridW == pw and img.gridT == themed and img.gridP == own then return img.grid end
   -- drawings, logos and screenshots are mostly a few exact colours: dithering only adds noise there
   if img.flat == nil then
     local seen, list, total, top = {}, {}, 0, 0
@@ -2431,7 +2432,7 @@ local function dithered(img, pw, ph)
     for x = 0, pw - 1 do nr[x], ng[x], nb[x] = 0, 0, 0 end
     if y % 16 == 15 then pause() end
   end
-  img.grid, img.gridW, img.gridT, img.gridP = grid, pw, themed, PAL
+  img.grid, img.gridW, img.gridT, img.gridP = grid, pw, themed, own
   return grid
 end
 
@@ -3293,7 +3294,7 @@ end
 -- builds the tree; also collects what the head says about styles
 function F.L.parse(html, base)
   local root = { tag = "#root", attr = "", kids = {} }
-  local doc = { sheets = {}, styles = {}, metas = {}, body = "" }
+  local doc = { sheets = {}, styles = {}, metas = {}, forms = {}, body = "" }
   local open, title, form, skipped = { root }, nil, nil, {}
   local function close(i) for j = #open, i, -1 do open[j] = nil end end
   -- close the nearest open element from `names`, but not past one from `stop`
@@ -3339,6 +3340,7 @@ function F.L.parse(html, base)
         local action = entities(CSS.attr(attr, "action") or "")
         form = { fields = {}, post = (CSS.attr(attr, "method") or ""):lower() == "post",
           action = action == "" and base or resolve(base, action) }
+        doc.forms[#doc.forms + 1] = form
       end
       if implied[tag] then closeOpen(implied[tag][1], implied[tag][2]) end
       if F.L.block[tag] and tag ~= "br" then closeOpen({ p = true }, cellStop) end
@@ -3358,6 +3360,51 @@ function F.L.parse(html, base)
     end
   end)
   return root, title, doc
+end
+
+-- a page is parsed once and the tree is used again for every new layout. Drawing
+-- only reads it, except that it lists the fields of each form, so those start over
+function F.L.cached(memo, key, source, base)
+  local got = memo[key]
+  if not got then
+    got = { F.L.parse(source(), base) }
+    memo[key] = got
+  end
+  for _, form in ipairs(got[3].forms) do form.fields = {} end
+  return got[1], got[2], got[3]
+end
+
+-- the characters of a picture on the page are worked out once per width (and again
+-- when the site colours take two slots away). Each layout gets its own copy to edit
+function F.cells(img, cols, link)
+  local made = img.made
+  if not made or made.cols ~= cols or made.themed ~= themed then
+    made = { cols = cols, themed = themed, rows = cells(img, cols) }
+    img.made = made
+  end
+  local rows = {}
+  for y, source in ipairs(made.rows) do
+    local row = {}
+    for x, seg in ipairs(source) do row[x] = { seg[1], link, seg[3], seg[4], img = true } end
+    rows[y] = row
+  end
+  return rows
+end
+
+-- the rules are read again only when a style sheet is added or changes, or when the
+-- screen colours to match against are different (the site took two slots)
+function F.css(memo, texts)
+  local got = memo.css
+  local same = got and got.themed == themed and #got.texts == #texts
+  for i = 1, same and #texts or 0 do
+    if got.texts[i] ~= texts[i] then same = false break end
+  end
+  if not same then
+    got = { themed = themed, texts = texts, rules = { count = 0 } }
+    for _, text in ipairs(texts) do CSS.sheet(text, got.rules) end
+    memo.css = got
+  end
+  return got.rules
 end
 
 -- how wide the content would like to be, in characters
@@ -3412,10 +3459,11 @@ local function render(html, base)
   local big = russian and not native() and (html:find("[\128-\159]") or html:find("&#1[01]%d%d;")) ~= nil
 
   local tree, doc
-  tree, title, doc = F.L.parse(html, base)
+  local memo = page and page.html == html and page.base == base and page or {}
+  tree, title, doc = F.L.cached(memo, "full", function() return html end, base)
   pause()
   -- style sheets: inline ones now, linked ones once they are downloaded
-  local rules, linked = { count = 0 }, 0
+  local texts, linked = {}, 0
   for _, tag in ipairs(doc.sheets) do
     local rel, href = CSS.attr(tag, "rel"), CSS.attr(tag, "href")
     local target = rel and rel:lower() == "stylesheet" and href and resolve(base, entities(href))
@@ -3424,11 +3472,12 @@ local function render(html, base)
       sheets[target] = true
       F.touch(target)
       local got = images[target]
-      if got then CSS.sheet(got.css, rules)
+      if got then texts[#texts + 1] = got.css
       elseif got == nil then wanted[#wanted + 1] = target end
     end
   end
-  for _, body in ipairs(doc.styles) do CSS.sheet(body, rules) end
+  for _, body in ipairs(doc.styles) do texts[#texts + 1] = body end
+  local rules = F.css(memo, texts)
   pause()
 
   -- the site's header and link colours
@@ -3446,12 +3495,14 @@ local function render(html, base)
   local brandInk = brand and (brand[1] * 3 + brand[2] * 6 + brand[3] > 1400 and colors.black or colors.white)
   if reading then
     -- the article is cut out of the text without comments and scripts, then parsed again
-    local plain = html:gsub("<!%-%-.-%-%->", "")
-    for _, t in ipairs({ "script", "style", "svg", "template" }) do
-      plain = plain:gsub("<" .. anyCase(t) .. "[%s>].-</" .. anyCase(t) .. "%s*>", " ")
-      pause()
-    end
-    tree = F.L.parse(article(plain), base)
+    tree = F.L.cached(memo, "article", function()
+      local plain = html:gsub("<!%-%-.-%-%->", "")
+      for _, t in ipairs({ "script", "style", "svg", "template" }) do
+        plain = plain:gsub("<" .. anyCase(t) .. "[%s>].-</" .. anyCase(t) .. "%s*>", " ")
+        pause()
+      end
+      return article(plain)
+    end, base)
     theme, themed, brand, linkColour = nil, false, nil, nil
   end
   local root = CSS.style(rules, "html", "", {})
@@ -3940,7 +3991,7 @@ local function render(html, base)
     local linked = link and links[link] ~= target
     if img and (img.pixels or img.rows) then
       newline(box)
-      for _, row in ipairs(cells(img, box.w, link)) do
+      for _, row in ipairs(F.cells(img, box.w, link)) do
         for _, seg in ipairs(row) do seg.pic = view end
         if st.center and #row < box.w then
           table.insert(row, 1, spaces(math.floor((box.w - #row) / 2), st.bg))
@@ -4103,7 +4154,7 @@ local function layout()
   F.dirty, F.used = false, {}
   if page.image then
     theme, themed, PAL = nil, false, nil
-    lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
+    lines, links, title, wanted = F.cells(page.image, CW), {}, "Picture", {}
     local view = { src = page.base, img = page.image }
     F.pics = {}
     for _, row in ipairs(lines) do for _, seg in ipairs(row) do seg.pic = view end end
@@ -4171,6 +4222,7 @@ local function fetch()
     if os.clock() - job.at > 60 then F.flying[url] = nil
     else busy, asked[job.key] = busy + 1, true end
   end
+  if page and page.stopped then return end
   for _, address in ipairs(wanted) do
     if busy >= 4 then return end
     if images[address] == nil and not asked[address] and not F.flying[address] then
@@ -4180,6 +4232,15 @@ local function fetch()
         headers = { ["User-Agent"] = "Surf/1.0", ["Accept"] = "image/png,*/*" } })
     end
   end
+end
+
+-- is anything still on its way for the page that is open?
+function F.loading()
+  if not page or page.stopped then return false end
+  for _, job in pairs(F.flying) do
+    if F.used[job.key] then return true end
+  end
+  return false
 end
 
 -- the page is rebuilt at most twice a second while pictures keep coming
@@ -4196,6 +4257,13 @@ local function pictureArrived(url, ok, res)
   local job = F.flying[url]
   F.flying[url] = nil
   local address, direct = job.key, job.direct
+  -- left the page or pressed Stop: drop the answer without spending time on it
+  if not F.used[address] or page and page.stopped then
+    if res then res.close() end
+    fetch()
+    if not next(F.flying) then F.flush() end
+    return
+  end
   local img = false
   if res then
     local body = ok and res.readAll()
@@ -4526,7 +4594,7 @@ function F.palette(img)
     end
     for i, s in pairs(sums) do found[i] = { s[1] / s[4], s[2] / s[4], s[3] / s[4] } end
   end
-  local pal, used = { { colors.black, 0, 0, 0 }, { colors.white, 255, 255, 255 } }, 0
+  local pal, used = { { colors.black, 0, 0, 0 }, { colors.white, 255, 255, 255 }, own = true }, 0
   for n = 0, 15 do
     local slot = 2 ^ n
     if slot ~= colors.black and slot ~= colors.white and used < #found then
@@ -4743,7 +4811,10 @@ local function act(what)
   if what == "back" then travel(back, "back")
   elseif what == "fwd" then travel(fwd, "fwd")
   elseif what == "reload" then
-    if pending or audio then pending = nil stopSound()
+    if pending or audio or F.loading() then
+      pending = nil stopSound()
+      if page then page.stopped = true end
+      F.flush()  -- show what has already arrived
     elseif url ~= HOME then navigate(url, "reload") end
   elseif what == "home" then navigate(HOME)
   elseif what == "open" then edit = { label = "Address:", text = "" }
@@ -4840,7 +4911,7 @@ local function drawBar(c, w)
   local bw, x = w >= 36 and 3 or 2, 1
   local marked = false
   for _, m in ipairs(marks) do if m.url == url then marked = true end end
-  local busy = pending or audio
+  local busy = pending or audio or F.loading()
   for _, b in ipairs({
     { "\27", "back", #back > 0 }, { "\26", "fwd", #fwd > 0 },
     { busy and "X" or "R", "reload", busy or url ~= HOME },
@@ -5100,7 +5171,7 @@ local function onClick(_, x, y)
   if y == 1 then
     for _, hit in ipairs(barHits) do
       if x >= hit[1] and x <= hit[2] then
-        local busy = pending or audio
+        local busy = pending or audio or F.loading()
         edit = nil
         if hit[3] ~= "reload" or busy or url ~= HOME then act(hit[3]) end
         return
@@ -5263,7 +5334,7 @@ function F.paste(text)
   edit.text = edit.text .. (text:gsub("[\r\n]", ""))
 end
 
-state.can = function() return #back > 0, #fwd > 0, (pending or audio) ~= nil end
+state.can = function() return #back > 0, #fwd > 0, (pending or audio) ~= nil or F.loading() end
 
 return function()
   if wm.focus("surf") then return end
