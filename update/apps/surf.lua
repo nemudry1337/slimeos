@@ -4133,6 +4133,7 @@ end
 F.sync = (function()
   local CONF, LOG, FILE, API = ".surf.cloud", ".surf.history", "surf-sync.txt", "https://api.github.com/gists"
   local S, ready, dirty, job = {}, false, false, nil
+  local failed, last = nil, nil  -- shown on the sync screen
   local function load_(path)
     if not fs.exists(path) then return nil end
     local f = fs.open(path, "r")
@@ -4166,13 +4167,16 @@ F.sync = (function()
     if not (conf and ready and http) then return end
     if job and os.clock() - job.at < 30 then return end
     dirty = false
-    call("PATCH", API .. "/" .. conf.gist, { files = files() }, function() if dirty then push() end end)
+    call("PATCH", API .. "/" .. conf.gist, { files = files() }, function()
+      failed, last = nil, os.clock()
+      if dirty then push() end
+    end)
   end
   -- what is in the cloud joins what is on this computer
   local function merge(data)
     local file = data.files and data.files[FILE]
     local cloud = file and textutils.unserialize(file.content or "")
-    if type(cloud) ~= "table" then note = "Cloud: bad data, nothing changed" return end
+    if type(cloud) ~= "table" then failed = "data" note = "Cloud: bad data, nothing changed" return end
     local seen = {}
     for _, m in ipairs(marks) do seen[m.url] = true end
     for _, m in ipairs(cloud.marks or {}) do
@@ -4188,7 +4192,7 @@ F.sync = (function()
     while #log > 200 do log[#log] = nil end
     for i = 1, 6 do recent[i] = log[i] and { url = log[i].url, title = log[i].title } end
     save(STORE, marks) save(LOG, log) save(RECENT, recent)
-    ready = true
+    ready, failed, last = true, nil, os.clock()
     note = "Cloud: synced"
     push()
   end
@@ -4205,8 +4209,9 @@ F.sync = (function()
         end
       end
       call("POST", API, { description = "Surf sync", public = false, files = files() }, function(g)
-        if not g.id then note = "Cloud: could not create a gist" return end
+        if not g.id then failed = "data" note = "Cloud: could not create a gist" return end
         conf.gist, ready = g.id, true
+        failed, last = nil, os.clock()
         save(CONF, conf)
         note = "Cloud: connected"
         if dirty then push() end
@@ -4244,7 +4249,7 @@ F.sync = (function()
     local value = text:match("^cloud%s+(%S+)$")
     if not value then return false end
     if typed[#typed] and typed[#typed]:match("^%s*cloud") then typed[#typed] = nil end
-    job, ready = nil, false
+    job, ready, failed, last = nil, false, nil, nil
     if value == "off" then
       conf = nil
       if fs.exists(CONF) then fs.delete(CONF) end
@@ -4268,12 +4273,24 @@ F.sync = (function()
     local body = res and res.readAll() or ""
     if res then res.close() end
     if event ~= "http_success" then
+      failed = code == 401 and "token" or code > 0 and code or "net"
       note = code == 401 and "Cloud: wrong token" or "Cloud: error " .. (code > 0 and code or "no answer")
       return true
     end
     local data = textutils.unserializeJSON(body)
-    if type(data) == "table" then done(data) else note = "Cloud: bad answer" end
+    if type(data) == "table" then done(data) else failed = "data" note = "Cloud: bad answer" end
     return true
+  end
+  -- "off", "busy", "ok" or "error", then the reason, counts and seconds since the last sync
+  function S.info()
+    local busy = job and os.clock() - job.at < 30
+    local what = not conf and "off" or busy and "busy" or failed and "error" or ready and "ok" or "error"
+    return what, failed or "net", #marks, #log, last and math.floor(os.clock() - last)
+  end
+  function S.now()
+    if not conf then return end
+    job, ready, failed = nil, false, nil
+    start()
   end
   start()
   return S
@@ -4504,6 +4521,7 @@ local function navigate(target, action)
   end
   stopSound()
   edit, pending, note = nil, nil, nil
+  F.panel = nil
   local here = { url, scroll }
   local hops = 0
   local function commit(final, html, image)
@@ -4699,7 +4717,7 @@ local function printPage()
 end
 
 local function suggestion()
-  if not (completion and edit and not edit.field and edit.text ~= "") then return "" end
+  if not (completion and edit and not edit.secret and not edit.field and edit.text ~= "") then return "" end
   local words = {}
   for _, f in ipairs(FAVS) do words[#words + 1] = f[2] end
   for _, m in ipairs(marks) do words[#words + 1] = m.url end
@@ -5119,7 +5137,7 @@ local function drawBar(c, w)
   if edit and not edit.field and not (url == HOME and edit.label == "Search:") then
     local prefix = edit.label == "Search:" and "? " or ""
     if edit.field then prefix = edit.label .. " " end
-    local typedText = edit.field and edit.field.kind == "password" and string.rep("*", #edit.text) or edit.text
+    local typedText = (edit.secret or edit.field and edit.field.kind == "password") and string.rep("*", #edit.text) or edit.text
     local shown = (prefix .. typedText .. F.caret):sub(-room)
     c:text(x, 1, shown, edit.all and white or black, edit.all and colors.blue or white)
     c:text(x + #shown, 1, suggestion():sub(1, math.max(0, room - #shown)), colors.gray, white)
@@ -5130,8 +5148,122 @@ local function drawBar(c, w)
   end
 end
 
+-- the sync screen, opened by the button on the home page
+function F.openSync()
+  F.panel, edit, note, F.sure = true, nil, nil, false
+  F.token = { label = "Token:", text = "", secret = true }
+end
+
+function F.connect()
+  local t = F.token.text:gsub("%s", "")
+  t = t:gsub("^cloud", "")
+  if t == "" then edit, F.hint = F.token, "empty" return end
+  if not t:match("^[%w_]+$") then F.hint = "bad" return end
+  edit, F.hint, F.token.text = nil, nil, ""
+  F.sync.command("cloud " .. t)
+end
+
+function F.drawSync(c, w, h)
+  local ru = native()
+  local function say(en, r) return ru and r or en end
+  local white, black, gray, light = colors.white, colors.black, colors.gray, colors.lightGray
+  local bw = math.min(44, w - 2)
+  local bx = math.floor((w - bw) / 2) + 1
+  c:fill(1, 1, w, h, " ", black, white)
+  local function line(y, text, fg, bg)
+    if y <= h then c:text(bx, y, text:sub(1, bw), fg or black, bg or white) end
+  end
+  local function band(y, text, bg)
+    c:fill(1, y, w, 1, " ", white, bg)
+    c:text(math.max(1, math.floor((w - #text) / 2) + 1), y, text:sub(1, w), white, bg)
+  end
+  local function button(x, y, text, bg, action)
+    if y > h then return x end
+    local label = " " .. text .. " "
+    c:text(x, y, label, white, bg)
+    hits[#hits + 1] = { x, x + #label - 1, y, action }
+    return x + #label + 1
+  end
+  local function back() F.panel, edit, F.hint = nil, nil, nil end
+
+  local what, why, nm, nh, ago = F.sync.info()
+  band(2, say("Surf Sync", "\209\232\237\245\240\238\237\232\231\224\246\232\255 Surf"), colors.blue)
+  local y = h >= 14 and 4 or 3
+  if what == "off" then
+    if h >= 14 then
+      line(y, say("Bookmarks and history on any computer", "\199\224\234\235\224\228\234\232 \232 \232\241\242\238\240\232\255 \226\229\231\228\229 \241 \226\224\236\232"), gray)
+      y = y + 2
+    end
+    local tiny = bw < 38
+    line(y, tiny and "1. GitHub > Tokens" or "1. github.com/settings/tokens", colors.blue)
+    line(y + 1, tiny and say("2. Classic token: gist", "2. Classic-\242\238\234\229\237: gist") or say("2. New classic token, tick only: gist", "2. \205\238\226\251\233 classic-\242\238\234\229\237: \242\238\235\252\234\238 gist"))
+    line(y + 2, tiny and say("3. Paste: Ctrl+V, Enter", "3. Ctrl+V, \231\224\242\229\236 Enter") or say("3. Click the box, Ctrl+V, Enter", "3. \217\184\235\234\237\232\242\229 \239\238\235\229, Ctrl+V, Enter"))
+    y = y + (h >= 13 and 4 or 3)
+    local typing = edit == F.token
+    local shown = string.rep("*", #F.token.text) .. (typing and F.caret or "")
+    local empty = shown == ""
+    if empty then shown = bw < 34 and say("Token...", "\210\238\234\229\237...") or say("Click here to paste the token", "\217\184\235\234\237\232\242\229 \232 \226\241\242\224\226\252\242\229 \242\238\234\229\237") end
+    local bg = typing and colors.lightBlue or light
+    if y <= h then
+      c:fill(bx, y, bw, 1, " ", black, bg)
+      c:text(bx + 1, y, shown:sub(empty and 1 or -(bw - 2)):sub(1, bw - 2), empty and gray or black, bg)
+      hits[#hits + 1] = { bx, bx + bw - 1, y, function() edit, F.hint = F.token, nil end }
+    end
+    y = y + (h >= 15 and 2 or 1)
+    local x = button(bx, y, say("Connect", "\207\238\228\234\235\254\247\232\242\252"), colors.green, F.connect)
+    button(x, y, say("Back", "\205\224\231\224\228"), gray, back)
+    if F.hint then
+      line(y + 1, F.hint == "empty" and say("Paste the token first", "\209\237\224\247\224\235\224 \226\241\242\224\226\252\242\229 \242\238\234\229\237")
+        or say("That is not a token, paste it again", "\221\242\238 \237\229 \242\238\234\229\237, \226\241\242\224\226\252\242\229 \231\224\237\238\226\238"), colors.red)
+    elseif h >= 16 then
+      line(y + 2, say("The token is saved here unencrypted", "\210\238\234\229\237 \245\240\224\237\232\242\241\255 \231\228\229\241\252 \225\229\231 \248\232\244\240\238\226\224\237\232\255"), gray)
+    end
+    return
+  end
+
+  if what == "ok" then
+    band(y, say("\7 Connected", "\7 \207\238\228\234\235\254\247\229\237\238"), colors.green)
+  elseif what == "busy" then
+    band(y, say("Connecting", "\209\238\229\228\232\237\255\254\241\252") .. string.rep(".", math.floor(os.clock() * 3) % 4), colors.orange)
+  else
+    band(y, say("Could not sync", "\205\229 \239\238\235\243\247\232\235\238\241\252"), colors.red)
+  end
+  y = y + 2
+  if what == "error" then
+    local reason = why == "token" and say("GitHub rejected the token", "GitHub \237\229 \239\240\232\237\255\235 \242\238\234\229\237")
+      or why == "data" and say("GitHub sent a strange answer", "\209\242\240\224\237\237\251\233 \238\242\226\229\242 \238\242 GitHub")
+      or why == "net" and say("No answer, check the network", "\205\229\242 \238\242\226\229\242\224, \239\240\238\226\229\240\252\242\229 \241\229\242\252")
+      or say("GitHub error ", "\206\248\232\225\234\224 GitHub ") .. why
+    line(y, reason)
+    line(y + 1, why == "token" and say("Disconnect and paste a new one", "\206\242\234\235\254\247\232\242\229 \232 \226\241\242\224\226\252\242\229 \237\238\226\251\233") or say("Try again a bit later", "\207\238\239\240\238\225\243\233\242\229 \247\243\242\252 \239\238\231\230\229"), gray)
+  else
+    line(y, say("Bookmarks: ", "\199\224\234\235\224\228\238\234: ") .. nm)
+    line(y + 1, say("Pages in history: ", "\209\242\240\224\237\232\246 \226 \232\241\242\238\240\232\232: ") .. nh)
+    if ago then
+      line(y + 2, say("Last sync: ", "\206\225\237\238\226\235\229\237\238: ") .. (ago < 60 and say("just now", "\242\238\235\252\234\238 \247\242\238")
+        or math.floor(ago / 60) .. say(" min ago", " \236\232\237 \237\224\231\224\228")), gray)
+    end
+  end
+  y = y + (h >= 13 and 4 or 3)
+  local x = button(bx, y, say("Sync now", "\206\225\237\238\226\232\242\252"), colors.blue, function() F.sync.now() end)
+  button(x, y, say("History", "\200\241\242\238\240\232\255"), colors.purple, function() F.panel = nil navigate("surf:history") end)
+  y = y + (h >= 13 and 2 or 1)
+  x = button(bx, y, F.sure and say("Sure? Click again", "\210\238\247\237\238? \197\249\184 \240\224\231") or say("Disconnect", "\206\242\234\235\254\247\232\242\252"), colors.red, function()
+    if F.sure then F.sync.command("cloud off") F.token.text, F.sure = "", false else F.sure = true end
+  end)
+  button(x, y, say("Back", "\205\224\231\224\228"), gray, back)
+end
+
 local function drawHome(c, w, h)
   hits = {}
+  if F.panel then
+    F.drawSync(c, w, h)
+    drawBar(c, w)
+    if not state.timer or os.clock() - state.armed > 1 then
+      state.timer, state.armed = os.startTimer(0.1), os.clock()
+    end
+    return
+  end
   c:fill(1, 1, w, h, " ", colors.black, colors.white)
   local ru = native()
   -- the logo frame keeps one shape, so the model fits it at any window size
@@ -5145,7 +5277,12 @@ local function drawHome(c, w, h)
   local bw = math.min(40, w - 4)
   local bx, by = math.floor((w - bw) / 2) + 1, fh + 2
   local label = ru and " \207\238\232\241\234 " or " Search "
-  local sx = bx + math.floor((bw - #label) / 2)
+  local cloud = F.sync.info()
+  local mark = ru and " \209\232\237\245\240\238\237\232\231\224\246\232\255 " or " Sync "
+  local sx = bx + math.floor((bw - #label - #mark - 1) / 2)
+  local mx = sx + #label + 1
+  c:text(mx, by, mark, colors.white, cloud == "ok" and colors.green or cloud == "error" and colors.red or colors.purple)
+  hits[#hits + 1] = { mx, mx + #mark - 1, by, F.openSync }
   c:text(sx, by, label, colors.white, colors.blue)
   hits[#hits + 1] = { sx, sx + #label - 1, by, function() edit = nil navigate(SEARCH) end }
 
@@ -5430,6 +5567,7 @@ local function onKey(_, key)
         end
       end
     elseif key == keys.enter then
+      if edit.secret then F.connect() return true end
       local text, search = edit.text, edit.label == "Search:"
       edit = nil
       if text ~= "" then
@@ -5445,6 +5583,7 @@ local function onKey(_, key)
   elseif key == keys.down then move(1)
   elseif key == keys.pageUp then move(-VIEW)
   elseif key == keys.pageDown then move(VIEW)
+  elseif key == keys.backspace and F.panel and url == HOME then F.panel = nil
   elseif key == keys.backspace then act("back")
   elseif key == keys.tab and #links > 0 then
     sel = sel % #links + 1
@@ -5470,7 +5609,7 @@ state.shortcut = function(key, copy)
   elseif key == keys.c or key == keys.x then
     local text
     if edit then
-      if not (edit.field and edit.field.kind == "password") then text = edit.text end
+      if not (edit.secret or edit.field and edit.field.kind == "password") then text = edit.text end
     elseif state.msel then text = F.selected()
     elseif state.pageAll then
       local out = {}
@@ -5515,7 +5654,7 @@ state.clip = function(what, clip)
 end
 
 function F.paste(text)
-  if not edit then edit = { label = "Address:", text = "" } end
+  if not edit then edit = F.panel and F.token or { label = "Address:", text = "" } end
   F.replace()
   edit.text = edit.text .. (text:gsub("[\r\n]", ""))
 end
