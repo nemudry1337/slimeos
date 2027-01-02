@@ -2038,7 +2038,7 @@ local function lib(name)
   return ok and m or nil
 end
 local completion, strings, dfpwm, nft = lib("cc.completion"), lib("cc.strings"), lib("cc.audio.dfpwm"), lib("cc.image.nft")
-local SEARCH, STORE, HOME = "https://lite.duckduckgo.com/lite/?q=", ".surf.tbl", "surf:home"
+local SEARCH, STORE, HOME = "http://frogfind.com/?q=", ".surf.tbl", "surf:home"
 local FAVS = {}
 local url, title, lines, links = HOME, "Surf", {}, {}
 local back, fwd, typed, marks = {}, {}, {}, {}
