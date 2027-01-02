@@ -102,6 +102,23 @@ local function folderKB(path)
  return total/1024
 end
 
+-- size of an app's code in KB: the downloaded copy when there is one
+local cacheId = {url_installer="installer", welcome="slimepaint"}
+local function codeKB(kind)
+ local text = (_G.SLIMEOS_CACHE or {})[cacheId[kind] or kind]
+ if text then return #text/1024 end
+ return sizes[kind]
+end
+
+-- real Lua memory where the emulator reports it, else the size of loaded code
+local function memory(systemKB)
+ local ok, kb = pcall(function() return collectgarbage("count") end)
+ if ok and type(kb)=="number" then return ("%d KB"):format(math.floor(kb)) end
+ local total = systemKB
+ for _,text in pairs(_G.SLIMEOS_CACHE or {}) do total = total + #text/1024 end
+ return ("~%d KB"):format(math.floor(total))
+end
+
 local function openAbout()
  if wm.focus("about") then return end
  local w, h = math.min(46, screen.w), math.min(17, screen.h-1)
@@ -136,10 +153,10 @@ local function openAbout()
    say(2, 6, " SlimeOS computer ", colors.white, colors.gray)
 
    local total, free = bytes("getCapacity"), bytes("getFreeSpace")
-   local function kb(n) return n and math.floor(n/1024).." KB" or "?" end
-   say(2, 7, "Disk: "..kb(total))
-   if total and free and total>0 then bar(c, 2, 8, 22, (total-free)/total, colors.blue, colors.lightBlue) end
-   say(2, 9, "Free: "..kb(free))
+   local used = total and free and math.floor((total-free)/1024)
+   say(2, 7, "Disk: "..(used and used.."/"..math.floor(total/1024).." KB" or "?"))
+   if used and total>0 then bar(c, 2, 8, 22, (total-free)/total, colors.blue, colors.lightBlue) end
+   say(2, 9, "Memory: "..memory(systemKB))
    local up = math.floor(os.clock())
    say(27, 7, "Computer ID: "..os.getComputerID())
    say(27, 8, ("Uptime: %dm %02ds"):format(math.floor(up/60), up%60))
@@ -151,7 +168,7 @@ local function openAbout()
    for _,other in ipairs(wm.windows) do
     if not seen[other.kind] then
      seen[other.kind] = true
-     list[#list+1] = {names[other.kind] or tostring(other.title), sizes[other.kind]}
+     list[#list+1] = {names[other.kind] or tostring(other.title), codeKB(other.kind)}
     end
    end
    local rows = H-10
