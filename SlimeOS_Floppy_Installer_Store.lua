@@ -375,17 +375,8 @@ return box
 end
 return pixelbox
 end)()
-local function drawBack()
-local box=pixelbox.new(term.current(),colors.lightGray)
-for y=1,box.height do for x=1,box.width do
-local col=colors.lightBlue
-if y>box.height*0.35 and (x+y)%2==0 or y>box.height*0.65 then col=colors.blue end
-local hill=box.height-8-math.floor(math.sin(x/11)*5)
-if y>hill then col=(y<hill+3) and colors.lime or colors.green end
-box:set_pixel(x,y,col)
-end end
-box:render()
-end
+local BG = colors.cyan
+local oldBG
 local function drawLogo(ox,oy)
 local box=pixelbox.new(term.current(),colors.white)
 box:resize(16,6)
@@ -406,18 +397,45 @@ box:set_pixel(x,y,col)
 end end
 box:render()
 end
-local function fillRect(x, y, w, h, bg, fg, ch)
+local icons = {
+{"kkkkkkkk","kwwwwwwk","kbbbbbbk","kbbbbbbk","kbbbbbbk","kwwwwwwk","kwwwkkwk","kkkkkkkk","........"},
+{"kkkkkkkk","kbbbbyyk","kbbbbyyk","kbbbbbbk","kbbggbbk","kbggggbk","kggggggk","kkkkkkkk","........"},
+{"kkkkkkkk","kbbbbbbk","kkkkkkkk","kwwwwwwk","kwkkkwwk","kwwwwwwk","kwkkkkwk","kkkkkkkk","........"},
+{"kkkkkkk.","kbggggbk","kbggkgbk","kbbbbbbk","kbwwwwbk","kbwkkwbk","kbwwwwbk","kkkkkkkk","........"},
+{"kkkkkkkk","kllkwwwk","klkkwkwk","kllkwwwk","klkkkwwk","klwwwwlk","kllkkllk","kkkkkkkk","........"},
+{".k.kk.k.","kkkkkkkk",".kggggk.","kkgyygkk",".kgyygk.","kkggggkk",".kkkkkk.",".k.kk.k.","........"},
+{"...rr...","..rrrr..",".rrwwrr.","rrwrrwrr",".rwwwwr.","..wrrw..",".kkkkkk.","kkkkkkkk","........"},
+{"..kkkk..",".kbggbk.","kbggbbbk","kgggbggk","kbgbbggk","kbbbbgbk",".kbbbbk.","..kkkk..","........"},
+}
+local pal = {k=colors.black,w=colors.white,b=colors.blue,l=colors.lightBlue,g=colors.lime,y=colors.yellow,r=colors.red}
+local function drawIcon(i,ox,oy)
+local box=pixelbox.new(term.current(),BG)
+box:resize(4,3)
+box.x_offset,box.y_offset=ox-1,oy-1
+for y,row in ipairs(icons[i]) do for x=1,8 do
+box:set_pixel(x,y,pal[row:sub(x,x)] or BG)
+end end
+box:render()
+end
+local function fillRect(x, y, w, h, bg)
 term.setBackgroundColor(bg)
-if fg then term.setTextColor(fg) end
-local line = string.rep(ch or " ", w)
+local line = string.rep(" ", w)
 for row = 0, h - 1 do
 term.setCursorPos(x, y + row)
 term.write(line)
 end
 end
+local function center(y, text, x, w, fg, bg)
+text = text:sub(1, w)
+term.setCursorPos(x + c((w - #text) / 2), y)
+term.setTextColor(fg)
+term.setBackgroundColor(bg)
+term.write(text)
+end
 local drawnBg = false
 local termW, termH = 51, 19
 local cardX, cardY, cardW, cardH = 1, 1, 36, 12
+local perRow, iconRows, iconY, shownIcons = 8, 1, 16, 0
 local function bootRu()local p="/.slimeos/prefs.tbl"if not fs.exists(p)or fs.isDir(p)then return false end;local f=fs.open(p,"r")if not f then return false end;local s=f.readAll()or""f.close()return s:match('language%s*=%s*"ru"')~=nil end
 local function bootTr(s)if not bootRu()then return s end;local t={["Welcome to SlimeOS"]="\196\238\225\240\238 \239\238\230\224\235\238\226\224\242\252 \226 SlimeOS",["Starting Up..."]="\199\224\239\243\241\234...",["Loading System..."]="\199\224\227\240\243\231\234\224 \241\232\241\242\229\236\251...",["Loading Finder..."]="\199\224\227\240\243\231\234\224 Finder..."};return t[s]or(s:gsub("^Loading (.*)%.%.%.$","\199\224\227\240\243\231\234\224: %1..."))end
 function bootUI.draw(progress, status, extCount)
@@ -425,73 +443,53 @@ status = bootTr(status)
 if not drawnBg then
 termW, termH = term.getSize()
 if term.setCursorBlink then term.setCursorBlink(false) end
-cardW = math.min(termW - 2, 46)
-cardH = math.min(termH - 2, 16)
-cardX = math.max(1, c((termW - cardW) / 2) + 1)
-cardY = math.max(1, c((termH - cardH) / 2) + 1)
+if term.setPaletteColour then
+oldBG = { term.getPaletteColour(BG) }
+term.setPaletteColour(BG, 0x6668B4)
+end
+perRow = termW >= 39 and 8 or 4
+iconRows = math.ceil(#icons / perRow)
+iconY = termH - iconRows * 3 + 1
+cardW = math.min(termW - 2, 36)
+cardH = math.max(5, math.min(12, iconY - 1))
+cardX = c((termW - cardW) / 2) + 1
+cardY = c((iconY - 1 - cardH) / 2) + 1
 drawnBg = true
-drawBack()
+fillRect(1, 1, termW, termH, BG)
 fillRect(cardX + 1, cardY + 1, cardW, cardH, colors.gray)
 fillRect(cardX, cardY, cardW, cardH, colors.white)
-fillRect(cardX, cardY, cardW, 1, colors.blue, colors.white, " ")
-local hdr = "SlimeOS 3.0"
-if cardW >= #hdr + 4 then
-term.setCursorPos(cardX + c((cardW - #hdr) / 2), cardY)
-term.setTextColor(colors.white)
-term.setBackgroundColor(colors.blue)
-term.write(hdr)
-end
-if cardH >= 13 then
+if cardH >= 12 then
 drawLogo(cardX + c((cardW - 16) / 2), cardY + 1)
 end
-local title = bootTr("Welcome to SlimeOS")
-local ty = cardY + (cardH >= 13 and 8 or 3)
-term.setCursorPos(cardX + math.max(1, c((cardW - #title) / 2)), ty)
-term.setTextColor(colors.black)
-term.setBackgroundColor(colors.white)
-term.write(title)
-if cardH >= 15 then
-local sub = "Release 3.0"
-term.setCursorPos(cardX + math.max(1, c((cardW - #sub) / 2)), ty + 1)
-term.setTextColor(colors.gray)
-term.write(sub)
+if cardH >= 7 then
+center(cardY + cardH - 5, "SlimeOS 3.0", cardX, cardW, colors.black, colors.white)
 end
+center(cardY + cardH - 4, bootTr("Welcome to SlimeOS"), cardX, cardW, colors.gray, colors.white)
 end
-local barW = math.max(10, cardW - 6)
-local barX = cardX + c((cardW - barW) / 2)
-local barY = cardY + cardH - 4
-local pct = math.max(0, math.min(1, progress or 0))
-local filled = c(barW * pct + 0.5)
-term.setCursorPos(barX, barY)
-if filled > 0 then
-term.setBackgroundColor(colors.blue)
-term.setTextColor(colors.lightBlue)
-term.write(string.rep(" ", filled))
+local barW = cardW - 8
+local barX = cardX + 4
+local barY = cardY + cardH - 3
+local filled = c(barW * math.max(0, math.min(1, progress or 0)) + 0.5)
+term.setCursorPos(barX - 1, barY)
+term.blit("\149", "f", "0")
+term.blit(string.rep("\143", filled), string.rep("b", filled), string.rep("3", filled))
+term.blit(string.rep("\143", barW - filled), string.rep("8", barW - filled), string.rep("8", barW - filled))
+term.blit("\149", "0", "f")
+local st = tostring(status or "Starting Up..."):sub(1, cardW - 2)
+fillRect(cardX, barY + 1, cardW, 1, colors.white)
+center(barY + 1, st, cardX, cardW, colors.gray, colors.white)
+local want = math.min(#icons, extCount or 0)
+for i = shownIcons + 1, want do
+local row = c((i - 1) / perRow)
+local col = (i - 1) % perRow
+local step = math.min(5, c(termW / perRow))
+local x0 = c((termW - (perRow * step - (step - 4))) / 2) + 1
+drawIcon(i, x0 + col * step, iconY + row * 3)
 end
-if filled < barW then
-term.setBackgroundColor(colors.lightGray)
-term.setTextColor(colors.gray)
-term.write(string.rep(" ", barW - filled))
+if want > shownIcons then shownIcons = want end
 end
-local st = tostring(status or "Starting Up..."):sub(1, cardW - 4)
-term.setCursorPos(cardX + 1, barY + 1)
-term.setBackgroundColor(colors.white)
-term.setTextColor(colors.gray)
-local leftPad = c(((cardW - 2) - #st) / 2)
-term.write(string.rep(" ", leftPad) .. st .. string.rep(" ", math.max(0, (cardW - 2) - leftPad - #st)))
-if extCount and extCount > 0 then
-local shown = math.min(#exts, extCount)
-local ey = (termH >= cardY + cardH + 2) and (termH - 1) or (cardY + cardH - 1)
-for i = 1, shown do
-local ex = cardX + 2 + (i - 1) * 3
-if ex + 1 < cardX + cardW - 1 then
-term.setCursorPos(ex, ey)
-term.setBackgroundColor(exts[i][2])
-term.setTextColor(colors.white)
-term.write(" " .. exts[i][1])
-end
-end
-end
+function bootUI.finish()
+if oldBG then term.setPaletteColour(BG, (table.unpack or unpack)(oldBG)) oldBG = nil end
 end
 end
 local function ap()os.queueEvent("slimeos_boot")os.pullEvent("slimeos_boot")end
@@ -549,6 +547,7 @@ if doneLibs%4==0 or aF<=0 then ap()end
 if aF<=0 then
 bootUI.draw(1,"Welcome to SlimeOS",8)
 if type(sleep)=="function"then sleep(0.15)end
+bootUI.finish()
 ax=nil
 if type(collectgarbage)=="function"then collectgarbage("collect")end
 end
@@ -560,7 +559,7 @@ local aQ=aE["SlimeOS.lua"]local aR,aS=aG(aQ)if not aR then error(aS,0)end;local 
 ]====]
 
 local SYSTEM_PACK = [====[
--- SlimeOS System Release 3.0 build 155
+-- SlimeOS System 3.0 build 155
 return {
 {".slimeos/lib/apps/clipboard.lua", 941, 2956802678, [==[fVLBbpwwEP0Vy3sx2sEpG6mVWDmX5FCpH5BD24MBs3YxNhgD21b99xrwNihqIoE8+M3Me/MGbUuuEYcCSqhAQM0opXq9rEdTemUNupBE1aimpbaD+KJMRXCpVVdY7iqceCkMcsKPziBhqvNWLFnLvaStMqSic3qC+1OyIWqPyPQesg9J6O0E9+I5NLcz+d2Ek+1IwCuvBcOPLzfXrU2trXVk5ZDJ3Sk5ZvDzFSJTFZGZSZBMQeB+ZtnH5fzMPoETg/rFCy0QQzXXgwBrnhyf2c0B8gOaqF4zQf/pOgdbjPVIo/+b0IJhTT6rykuSQJNLoS7Sr25qajvGsBdXj9fircIybwfvlLkQTRcQWRdyDW9FiDCOKjroWQbZuQ6oC9HBosrGFgOz+TAWxIFbiIbA8s1sHEtZF3zIkAhTooD2Dy16DZl1ru7BbEgRNtOst02+KCI9dDBAabV1Ay00L5vbxyyVF0nP+uPaZnsXpk2Zj5vnV5LBfkdtWm4biuONbyWatEhPMbXJC+Vb3hEPI/CvmqrhSTnETYVrqyvhcDCssiX+/o7WjW/au/7itaoP082fiU2rq1FPlBbEJJTi8Oz8eXPIwxSlw3gsgtfTO8KifX+W4Bx/rMtf]==]},
 {".slimeos/lib/apps/notepad.lua", 6646, 57519331, [==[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]==]},

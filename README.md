@@ -1,8 +1,8 @@
 # SlimeOS
 
-Version **Release 3.0** · 2026-12-31 · build 162
+Version **3.0** · 2026-12-31 · build 193
 
-## What's New in Release 3.0
+## What's New in 3.0
 - **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Slime menu.
 - **New interface**: redesigned windows, active/inactive title bars, drop shadows, top menu bar, Start/Slime menu, selection highlights, and desktop icon outlines.
 - **Boot Screen & Startup Chime**: colored SlimeOS 3.0 splash screen with a square Minecraft Slime logo, progress bar, extension badges, and startup chord.
