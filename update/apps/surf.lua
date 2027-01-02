@@ -2038,7 +2038,7 @@ local function lib(name)
   return ok and m or nil
 end
 local completion, strings, dfpwm, nft = lib("cc.completion"), lib("cc.strings"), lib("cc.audio.dfpwm"), lib("cc.image.nft")
-local SEARCH, STORE, HOME = "http://frogfind.com/?q=", ".surf.tbl", "surf:home"
+local SEARCH, STORE, HOME = "http://retroweb.bjrno.com/?q=", ".surf.tbl", "surf:home"
 local FAVS = {}
 local url, title, lines, links = HOME, "Surf", {}, {}
 local back, fwd, typed, marks = {}, {}, {}, {}
@@ -4325,6 +4325,13 @@ function F.refresh(html, base)
 end
 
 local function navigate(target, action)
+  -- RetroWEB result links are /?url=<site>: open the site itself. Its own search
+  -- pages (DuckDuckGo inside, or with &snapshot/&part) stay on RetroWEB
+  local wrapped = target:match("^https?://retroweb%.bjrno%.com/%?url=([^&]+)$")
+  if wrapped then
+    wrapped = wrapped:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+    if wrapped:match("^https?://") and not wrapped:match("^https?://[%w.]*duckduckgo%.com") then target = wrapped end
+  end
   -- DuckDuckGo links go through a redirect page: open the site itself
   local out = target:match("^https?://[%w.]*duckduckgo%.com/l/%?uddg=([^&]+)")
   if out then
