@@ -2235,7 +2235,14 @@ local function pause()
     if ev[1] == "surf_yield" then break end
     held[#held + 1] = ev
   end
-  for _, ev in ipairs(held) do os.queueEvent(table.unpack(ev, 1, ev.n)) end
+  for _, ev in ipairs(held) do
+    local handle = ev[1] == "http_success" and ev[3] or ev[1] == "http_failure" and ev[4]
+    if type(handle) == "table" and handle.readAll then
+      _G.SURF_HELD = _G.SURF_HELD or {}
+      _G.SURF_HELD[ev[2]] = handle
+    end
+    os.queueEvent(table.unpack(ev, 1, ev.n))
+  end
 end
 
 -- pictures: PNG, NFP and NFT, drawn with 2x3 teletext pixels
@@ -4254,6 +4261,11 @@ local function receive(body, kind, final, commit)
 end
 
 local function onHttp(_, event, address, res, errRes)
+  local held = _G.SURF_HELD and _G.SURF_HELD[address]
+  if held then
+    _G.SURF_HELD[address] = nil
+    if event == "http_success" then res = held else errRes = held end
+  end
   if loading and address == loading and not (pending and address == pending.url) then
     if event == "http_success" then pictureArrived(true, res)
     else pictureArrived(false, errRes) end
@@ -4499,7 +4511,9 @@ local function viewPicture(view)
     local e = { os.pullEventRaw() }
     local kind = e[1]
     if (kind == "http_success" or kind == "http_failure") and asked and e[2] == asked then
-      if kind == "http_success" then arrived(true, e[3]) else arrived(false, e[4], e[3]) end
+      local held = _G.SURF_HELD and _G.SURF_HELD[e[2]]
+      if held then _G.SURF_HELD[e[2]] = nil end
+      if kind == "http_success" then arrived(true, held or e[3]) else arrived(false, held or e[4], e[3]) end
     elseif kind == "timer" and timer and e[2] == timer then
       if not paused then at = at % #frames + 1 draw() end
       timer = os.startTimer(0.15)
@@ -4513,7 +4527,14 @@ local function viewPicture(view)
       later[#later + 1] = e
     end
   end
-  for _, e in ipairs(later) do os.queueEvent(table.unpack(e)) end
+  for _, ev in ipairs(later) do
+    local handle = ev[1] == "http_success" and ev[3] or ev[1] == "http_failure" and ev[4]
+    if type(handle) == "table" and handle.readAll then
+      _G.SURF_HELD = _G.SURF_HELD or {}
+      _G.SURF_HELD[ev[2]] = handle
+    end
+    os.queueEvent(table.unpack(ev))
+  end
   screen.prev = {}  -- repaint everything
 end
 
