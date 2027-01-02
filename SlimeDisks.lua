@@ -14,20 +14,11 @@ local FILES = {
   {"Updater", "System Folder/System Update", 16120, 3258700604, 2},
 }
 local STAGE, HOME = ".slimeinstall", "SlimeOS"
--- Platinum (Mac OS 9 style) interface, 51x19 color terminal
+-- SlimeOS style windows, 51x19 color terminal
 local ui = {}
 local W, H = term.getSize()
 assert(term.isColor() and W >= 51 and H >= 19, "An Advanced Computer is required")
-local PAL = { [colors.white] = 0xFFFFFF, [colors.black] = 0x000000, [colors.lightGray] = 0xDDDDDD,
-  [colors.gray] = 0x808080, [colors.lightBlue] = 0x7070B4, [colors.blue] = 0x5555C0,
-  [colors.cyan] = 0xAAAAEE, [colors.lime] = 0x55CC33, [colors.green] = 0x115533 }
-local saved = {}
-for c, rgb in pairs(PAL) do
-  saved[c] = { term.getPaletteColour(c) }
-  term.setPaletteColour(c, rgb)
-end
 function ui.close()
-  for c, v in pairs(saved) do term.setPaletteColour(c, v[1], v[2], v[3]) end
   term.setBackgroundColor(colors.black) term.setTextColor(colors.white)
   term.clear() term.setCursorPos(1, 1)
 end
@@ -79,51 +70,45 @@ local function icon(name, x, y)
   end
 end
 
-local X, Y, WW, WH = 4, 3, 45, 15
-local function window(title)
-  box(1, 2, W, H - 1, colors.lightBlue)
-  box(1, 1, W, 1, colors.lightGray)
-  put(2, 1, "\7", colors.green)
-  put(5, 1, "File  Edit  View  Special  Help")
-  local t = textutils.formatTime(os.time(), true)
-  put(W - #t, 1, t)
+local X, Y, WW, WH = math.floor((W - 45) / 2) + 1, math.floor((H - 13) / 2) + 1, 45, 13
+-- the same drawing as SlimeOS wm.drawAll
+local function window(title, closable)
+  box(1, 1, W, H, colors.lightBlue)
   box(X + 1, Y + 1, WW, WH, colors.gray)
-  box(X, Y, WW, WH, colors.lightGray)
-  put(X, Y, string.rep(string.char(140), WW), colors.gray)
-  put(X + 1, Y, "\4", colors.black, colors.white)
-  put(X + WW - 3, Y, "\8", colors.black, colors.white)
+  box(X, Y, WW, WH, colors.white)
+  put(X, Y, " " .. string.rep(string.char(140), WW - 2) .. " ", colors.gray)
+  if closable then put(X + 1, Y, "[ ] ") end
   local s = " " .. title .. " "
   put(X + math.floor((WW - #s) / 2), Y, s)
+  for i = Y + 1, Y + WH - 2 do put(X, i, " ") put(X + WW - 1, i, " ") end
+  put(X, Y + WH - 1, string.rep(string.char(131), WW), colors.gray)
 end
 
 -- page = { title, icon, head, lines, progress, status, buttons = { "Cancel", "Install" } }
 -- the last button is the default one
 local spots = {}
 function ui.show(p)
-  window(p.title)
-  box(X + 2, Y + 2, WW - 4, 9, colors.white)
-  icon(p.icon or "floppy", X + 4, Y + 3)
-  put(X + 12, Y + 3, p.head or "", colors.black, colors.white)
-  for i, line in ipairs(p.lines or {}) do put(X + 12, Y + 4 + i, line, colors.gray, colors.white) end
+  local list = p.buttons or {}
+  window(p.title, #list > 0)
+  icon(p.icon or "floppy", X + 3, Y + 2)
+  put(X + 11, Y + 2, p.head or "", colors.black, colors.white)
+  for i, line in ipairs(p.lines or {}) do put(X + 11, Y + 3 + i, line, colors.gray, colors.white) end
   if p.progress then
-    local bw = WW - 8
+    local bw = WW - 6
     local n = math.floor(bw * math.min(1, p.progress) + 0.5)
-    put(X + 4, Y + 8, string.rep(" ", bw), colors.black, colors.lightGray)
-    put(X + 4, Y + 8, string.rep(" ", n), colors.white, colors.blue)
-    put(X + 4, Y + 9, p.status or "", colors.black, colors.white)
+    put(X + 3, Y + 8, string.rep(" ", bw), colors.black, colors.lightGray)
+    put(X + 3, Y + 8, string.rep(" ", n), colors.white, colors.blue)
+    put(X + 3, Y + 9, p.status or "", colors.black, colors.white)
   end
   spots = {}
-  local x = X + WW - 2
-  local list = p.buttons or {}
+  local x = X + WW - 3
   for i = #list, 1, -1 do
-    local label = "  " .. list[i] .. "  "
+    local label = "[ " .. list[i] .. " ]"
     x = x - #label
     local def = i == #list
-    local bg = def and colors.blue or colors.white
-    put(x, Y + 12, label, def and colors.white or colors.black, bg)
-    put(x, Y + 13, string.rep(string.char(131), #label), colors.gray, colors.lightGray)
+    put(x, Y + 10, label, def and colors.white or colors.black, def and colors.blue or colors.lightGray)
     spots[#spots + 1] = { x1 = x, x2 = x + #label - 1, i = i }
-    x = x - 3
+    x = x - 2
   end
 end
 
@@ -136,9 +121,9 @@ function ui.wait(page, check)
     local ev, a, b, c = os.pullEvent()
     if ev == "mouse_click" and a == 1 then
       for _, s in ipairs(spots) do
-        if c == Y + 12 and b >= s.x1 and b <= s.x2 then return s.i end
+        if c == Y + 10 and b >= s.x1 and b <= s.x2 then return s.i end
       end
-      if c == Y and b == X + 1 then return 1 end
+      if n > 0 and c == Y and b >= X + 1 and b <= X + 3 then return 1 end
     elseif ev == "key" and (a == keys.enter or a == keys.numPadEnter) and n > 0 then
       return n
     elseif ev == "key" and a == keys.backspace and n > 0 then
@@ -858,20 +843,11 @@ local trU;do local ru=false;local p="/.slimeos/prefs.tbl"if fs.exists(p)and not 
 11]=]},
 },
 }
--- Platinum (Mac OS 9 style) interface, 51x19 color terminal
+-- SlimeOS style windows, 51x19 color terminal
 local ui = {}
 local W, H = term.getSize()
 assert(term.isColor() and W >= 51 and H >= 19, "An Advanced Computer is required")
-local PAL = { [colors.white] = 0xFFFFFF, [colors.black] = 0x000000, [colors.lightGray] = 0xDDDDDD,
-  [colors.gray] = 0x808080, [colors.lightBlue] = 0x7070B4, [colors.blue] = 0x5555C0,
-  [colors.cyan] = 0xAAAAEE, [colors.lime] = 0x55CC33, [colors.green] = 0x115533 }
-local saved = {}
-for c, rgb in pairs(PAL) do
-  saved[c] = { term.getPaletteColour(c) }
-  term.setPaletteColour(c, rgb)
-end
 function ui.close()
-  for c, v in pairs(saved) do term.setPaletteColour(c, v[1], v[2], v[3]) end
   term.setBackgroundColor(colors.black) term.setTextColor(colors.white)
   term.clear() term.setCursorPos(1, 1)
 end
@@ -923,51 +899,45 @@ local function icon(name, x, y)
   end
 end
 
-local X, Y, WW, WH = 4, 3, 45, 15
-local function window(title)
-  box(1, 2, W, H - 1, colors.lightBlue)
-  box(1, 1, W, 1, colors.lightGray)
-  put(2, 1, "\7", colors.green)
-  put(5, 1, "File  Edit  View  Special  Help")
-  local t = textutils.formatTime(os.time(), true)
-  put(W - #t, 1, t)
+local X, Y, WW, WH = math.floor((W - 45) / 2) + 1, math.floor((H - 13) / 2) + 1, 45, 13
+-- the same drawing as SlimeOS wm.drawAll
+local function window(title, closable)
+  box(1, 1, W, H, colors.lightBlue)
   box(X + 1, Y + 1, WW, WH, colors.gray)
-  box(X, Y, WW, WH, colors.lightGray)
-  put(X, Y, string.rep(string.char(140), WW), colors.gray)
-  put(X + 1, Y, "\4", colors.black, colors.white)
-  put(X + WW - 3, Y, "\8", colors.black, colors.white)
+  box(X, Y, WW, WH, colors.white)
+  put(X, Y, " " .. string.rep(string.char(140), WW - 2) .. " ", colors.gray)
+  if closable then put(X + 1, Y, "[ ] ") end
   local s = " " .. title .. " "
   put(X + math.floor((WW - #s) / 2), Y, s)
+  for i = Y + 1, Y + WH - 2 do put(X, i, " ") put(X + WW - 1, i, " ") end
+  put(X, Y + WH - 1, string.rep(string.char(131), WW), colors.gray)
 end
 
 -- page = { title, icon, head, lines, progress, status, buttons = { "Cancel", "Install" } }
 -- the last button is the default one
 local spots = {}
 function ui.show(p)
-  window(p.title)
-  box(X + 2, Y + 2, WW - 4, 9, colors.white)
-  icon(p.icon or "floppy", X + 4, Y + 3)
-  put(X + 12, Y + 3, p.head or "", colors.black, colors.white)
-  for i, line in ipairs(p.lines or {}) do put(X + 12, Y + 4 + i, line, colors.gray, colors.white) end
+  local list = p.buttons or {}
+  window(p.title, #list > 0)
+  icon(p.icon or "floppy", X + 3, Y + 2)
+  put(X + 11, Y + 2, p.head or "", colors.black, colors.white)
+  for i, line in ipairs(p.lines or {}) do put(X + 11, Y + 3 + i, line, colors.gray, colors.white) end
   if p.progress then
-    local bw = WW - 8
+    local bw = WW - 6
     local n = math.floor(bw * math.min(1, p.progress) + 0.5)
-    put(X + 4, Y + 8, string.rep(" ", bw), colors.black, colors.lightGray)
-    put(X + 4, Y + 8, string.rep(" ", n), colors.white, colors.blue)
-    put(X + 4, Y + 9, p.status or "", colors.black, colors.white)
+    put(X + 3, Y + 8, string.rep(" ", bw), colors.black, colors.lightGray)
+    put(X + 3, Y + 8, string.rep(" ", n), colors.white, colors.blue)
+    put(X + 3, Y + 9, p.status or "", colors.black, colors.white)
   end
   spots = {}
-  local x = X + WW - 2
-  local list = p.buttons or {}
+  local x = X + WW - 3
   for i = #list, 1, -1 do
-    local label = "  " .. list[i] .. "  "
+    local label = "[ " .. list[i] .. " ]"
     x = x - #label
     local def = i == #list
-    local bg = def and colors.blue or colors.white
-    put(x, Y + 12, label, def and colors.white or colors.black, bg)
-    put(x, Y + 13, string.rep(string.char(131), #label), colors.gray, colors.lightGray)
+    put(x, Y + 10, label, def and colors.white or colors.black, def and colors.blue or colors.lightGray)
     spots[#spots + 1] = { x1 = x, x2 = x + #label - 1, i = i }
-    x = x - 3
+    x = x - 2
   end
 end
 
@@ -980,9 +950,9 @@ function ui.wait(page, check)
     local ev, a, b, c = os.pullEvent()
     if ev == "mouse_click" and a == 1 then
       for _, s in ipairs(spots) do
-        if c == Y + 12 and b >= s.x1 and b <= s.x2 then return s.i end
+        if c == Y + 10 and b >= s.x1 and b <= s.x2 then return s.i end
       end
-      if c == Y and b == X + 1 then return 1 end
+      if n > 0 and c == Y and b >= X + 1 and b <= X + 3 then return 1 end
     elseif ev == "key" and (a == keys.enter or a == keys.numPadEnter) and n > 0 then
       return n
     elseif ev == "key" and a == keys.backspace and n > 0 then
