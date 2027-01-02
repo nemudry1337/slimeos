@@ -4327,12 +4327,14 @@ end
 local function navigate(target, action)
   -- FrogFind opens results through its reader (read.php), which cuts out forms
   -- and input fields, so go to the original address instead
-  local direct = target:match("^https?://[%w.]*frogfind%.com/read%.php%?a=(.+)$")
+  local direct = target:match("^https?://[%w.]*frogfind%.com/+read%.php%?a=(.+)$")
   if direct then
-    if direct:match("^https?%%") then
-      direct = direct:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+    -- an encoded address ends at the first "&": search results add a tracking tail
+    if not direct:match("^https?://") then
+      direct = direct:match("^[^&]*"):gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+      if not direct:match("^https?://") then direct = "https://" .. direct end
     end
-    if direct:match("^https?://") then target = direct end
+    target = direct
   end
   stopSound()
   edit, pending, note = nil, nil, nil
