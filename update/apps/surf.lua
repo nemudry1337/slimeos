@@ -2038,7 +2038,7 @@ local function lib(name)
   return ok and m or nil
 end
 local completion, strings, dfpwm, nft = lib("cc.completion"), lib("cc.strings"), lib("cc.audio.dfpwm"), lib("cc.image.nft")
-local SEARCH, STORE, HOME = "http://frogfind.com/?q=", ".surf.tbl", "surf:home"
+local SEARCH, STORE, HOME = "https://lite.duckduckgo.com/lite/?q=", ".surf.tbl", "surf:home"
 local FAVS = {}
 local url, title, lines, links = HOME, "Surf", {}, {}
 local back, fwd, typed, marks = {}, {}, {}, {}
@@ -4325,6 +4325,12 @@ function F.refresh(html, base)
 end
 
 local function navigate(target, action)
+  -- DuckDuckGo links go through a redirect page: open the site itself
+  local out = target:match("^https?://[%w.]*duckduckgo%.com/l/%?uddg=([^&]+)")
+  if out then
+    out = out:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+    if out:match("^https?://") then target = out end
+  end
   -- FrogFind opens results through its reader (read.php), which cuts out forms
   -- and input fields, so go to the original address instead
   local direct = target:match("^https?://[%w.]*frogfind%.com/+read%.php%?a=(.+)$")
