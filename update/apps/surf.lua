@@ -4159,7 +4159,7 @@ local function request(target, action, hops)
   note = "Opening " .. target
   local body = F.body
   F.body = nil
-  http.request({ url = target, binary = true, redirect = false, body = body,
+  http.request({ url = target, binary = true, redirect = false, body = body, timeout = 20,
     headers = { ["User-Agent"] = "Surf/1.0 (text browser)", ["Accept"] = "text/html,text/plain",
       ["Content-Type"] = body and "application/x-www-form-urlencoded" or nil } })
 end
@@ -4262,13 +4262,17 @@ local function onHttp(_, event, address, res, errRes)
   if not pending or address ~= pending.url then return false end
   local job = pending
   pending, note = nil, nil
-  if event ~= "http_success" then
-    res, errRes = errRes, res
-    if not res then note = "Error: " .. tostring(errRes) return true end
+  -- take the response handle wherever it arrived; the other value is the message
+  local first, second = res, errRes
+  res = type(first) == "table" and first.readAll and first
+    or type(second) == "table" and second.readAll and second or nil
+  if not res then
+    note = "Error: " .. tostring(type(first) == "string" and first or second or "no response")
+    return true
   end
   local head = {}
-  for k, v in pairs(res.getResponseHeaders()) do head[k:lower()] = v end
-  local code = res.getResponseCode()
+  for k, v in pairs(res.getResponseHeaders and res.getResponseHeaders() or {}) do head[k:lower()] = v end
+  local code = res.getResponseCode and res.getResponseCode() or 200
   if code >= 300 and code < 400 and head.location then
     res.close()
     local target = resolve(address, head.location)
@@ -4279,6 +4283,15 @@ local function onHttp(_, event, address, res, errRes)
   local body = res.readAll() or ""
   res.close()
   receive(body, (head["content-type"] or ""):lower(), address, job.action)
+  return true
+end
+
+-- an error must not reach the system: it would unhook the window from the network
+local function safeHttp(...)
+  local ok, used = pcall(onHttp, ...)
+  if ok then return used end
+  pending, loading, F.key = nil, nil, nil
+  note = "Page error: " .. tostring(used)
   return true
 end
 
@@ -5069,5 +5082,5 @@ return function()
     onAudioEmpty = function() feed() return true end,
     onClose = function() applyTheme(false) stopSound() end })
   surfWin = win
-  win.onHttp = onHttp
+  win.onHttp = safeHttp
 end
