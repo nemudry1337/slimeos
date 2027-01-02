@@ -1,6 +1,6 @@
 # SlimeOS
 
-Version **3.0** · 2026-12-31 · build 3
+Version **3.0** · 2026-12-31 · build 4
 
 ## What's New in 3.0
 - **DFPWM Music Player**: built-in `.dfpwm` audio player with library browsing, play/pause/stop/prev/next, click-to-seek progress bar, volume controls, auto-advance, native `cc.audio.dfpwm` decoding with a pure-Lua fallback, and Finder/desktop icons. Open `.dfpwm` files from Finder or the desktop, or launch Music Player from the Slime menu.
