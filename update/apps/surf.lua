@@ -3111,7 +3111,7 @@ function F.findCommands(rows, paper)
   end
 end
 
--- runs the command in a SlimeOS window (full screen on older systems)
+-- runs the command full screen, the same way SlimeOS runs a program
 function F.run(args)
   if not (G and G.runProgram) then note = "Update SlimeOS to run commands" return end
   local ru = native()
@@ -3151,8 +3151,8 @@ os.pullEvent("key")
   if not f then note = "Cannot write " .. path return end
   f.write(code)
   f.close()
-  if G.runWindowed then G.runWindowed(path, args[1], function() fs.delete(path) end)
-  else G.runProgram(path) fs.delete(path) end
+  G.runProgram(path)
+  fs.delete(path)
 end
 
 -- HTML layout engine: parse() builds a tree of elements, render() turns it into
