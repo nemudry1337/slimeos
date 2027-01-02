@@ -4853,7 +4853,7 @@ local function act(what)
     elseif url ~= HOME then navigate(url, "reload") end
   elseif what == "home" then navigate(HOME)
   elseif what == "open" then edit = { label = "Address:", text = "" }
-  elseif what == "search" then edit = { label = "Search:", text = "" }
+  elseif what == "search" then edit = nil navigate(SEARCH)
   elseif what == "mark" then bookmark()
   elseif what == "print" then printPage()
   elseif what == "view" then firstPicture()
@@ -4989,20 +4989,9 @@ local function drawHome(c, w, h)
   local bw = math.min(40, w - 4)
   local bx, by = math.floor((w - bw) / 2) + 1, fh + 2
   local label = ru and " \207\238\232\241\234 " or " Search "
-  local field = bw - #label
-  c:fill(bx, by, field, 1, " ", colors.black, colors.lightGray)
-  if edit and edit.label == "Search:" then
-    c:text(bx + 1, by, (edit.text .. F.caret):sub(-(field - 2)), edit.all and colors.white or colors.black, edit.all and colors.blue or colors.lightGray)
-  else
-    c:text(bx + 1, by, (ru and "\205\224\233\242\232 \226 \232\237\242\229\240\237\229\242\229" or "Search the web"):sub(1, field - 2), colors.gray, colors.lightGray)
-  end
-  c:text(bx + field, by, label, colors.white, colors.blue)
-  hits[#hits + 1] = { bx, bx + field - 1, by, function() edit = edit or { label = "Search:", text = "" } end }
-  hits[#hits + 1] = { bx + field, bx + bw - 1, by, function()
-    local text = edit and edit.text or ""
-    edit = nil
-    navigate(SEARCH)
-  end }
+  local sx = bx + math.floor((bw - #label) / 2)
+  c:text(sx, by, label, colors.white, colors.blue)
+  hits[#hits + 1] = { sx, sx + #label - 1, by, function() edit = nil navigate(SEARCH) end }
 
   -- bookmark tiles and recent pages
   local y = by + 2
@@ -5251,7 +5240,7 @@ end
 local HOT = { g = "open", s = "search", h = "home", f = "fwd", r = "reload", b = "mark", p = "print", t = "lang", v = "view", m = "read" }
 
 local function onChar(_, ch)
-  if url == HOME and not edit then edit = { label = "Search:", text = "" } end
+  if url == HOME and not edit then return true end
   state.pageAll = nil
   F.replace()
   if edit then edit.text = edit.text .. ch
@@ -5364,7 +5353,7 @@ state.clip = function(what, clip)
 end
 
 function F.paste(text)
-  if not edit then edit = { label = url == HOME and "Search:" or "Address:", text = "" } end
+  if not edit then edit = { label = "Address:", text = "" } end
   F.replace()
   edit.text = edit.text .. (text:gsub("[\r\n]", ""))
 end
