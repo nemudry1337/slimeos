@@ -5308,6 +5308,12 @@ function F.submit(form, button)
   local data, target = table.concat(parts, "&"), form.action:gsub("#.*", "")
   if form.post then F.body = data
   else target = target:gsub("%?.*", "") .. "?" .. data end
+  -- RetroWEB turns Russian into "?????", so such searches go to FrogFind
+  local russianQuery = target:match("^https?://retroweb%.bjrno%.com") and data:match("=([^&]*%%D[01]%%[^&]*)")
+  if russianQuery then
+    F.body = nil
+    target = "http://frogfind.com/?q=" .. russianQuery
+  end
   navigate(target)
 end
 
