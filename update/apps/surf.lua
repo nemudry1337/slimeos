@@ -4129,8 +4129,159 @@ if fs.exists(RECENT) then
   recent = textutils.unserialize(f.readAll()) or {}
   f.close()
 end
+-- history and bookmarks are kept in a secret GitHub Gist
+F.sync = (function()
+  local CONF, LOG, FILE, API = ".surf.cloud", ".surf.history", "surf-sync.txt", "https://api.github.com/gists"
+  local S, ready, dirty, job = {}, false, false, nil
+  local function load_(path)
+    if not fs.exists(path) then return nil end
+    local f = fs.open(path, "r")
+    local t = f and textutils.unserialize(f.readAll() or "")
+    if f then f.close() end
+    return type(t) == "table" and t or nil
+  end
+  local function save(path, t)
+    local f = fs.open(path, "w")
+    if not f then note = "Disk is full" return end
+    f.write(textutils.serialize(t))
+    f.close()
+  end
+  local conf, log = load_(CONF), load_(LOG) or {}
+
+  local function call(method, address, body, done)
+    address = address .. (address:find("?", 1, true) and "&" or "?") .. "t=" .. os.epoch("utc")
+    job = { url = address, done = done, at = os.clock() }
+    http.request({ url = address, method = method, binary = true, timeout = 20,
+      body = body and textutils.serializeJSON(body), headers = {
+        ["Authorization"] = "Bearer " .. conf.token, ["User-Agent"] = "Surf",
+        ["Accept"] = "application/vnd.github+json", ["Content-Type"] = "application/json" } })
+  end
+  -- only plain ASCII goes up, Russian letters are written as Lua escapes
+  local function files()
+    local text = textutils.serialize({ marks = marks, history = log })
+    text = text:gsub("[\128-\255]", function(c) return "\\" .. c:byte() end)
+    return { [FILE] = { content = text } }
+  end
+  local function push()
+    if not (conf and ready and http) then return end
+    if job and os.clock() - job.at < 30 then return end
+    dirty = false
+    call("PATCH", API .. "/" .. conf.gist, { files = files() }, function() if dirty then push() end end)
+  end
+  -- what is in the cloud joins what is on this computer
+  local function merge(data)
+    local file = data.files and data.files[FILE]
+    local cloud = file and textutils.unserialize(file.content or "")
+    if type(cloud) ~= "table" then note = "Cloud: bad data, nothing changed" return end
+    local seen = {}
+    for _, m in ipairs(marks) do seen[m.url] = true end
+    for _, m in ipairs(cloud.marks or {}) do
+      if not seen[m.url] then marks[#marks + 1] = m seen[m.url] = true end
+    end
+    local have = {}
+    for _, h in ipairs(log) do have[h.url] = h end
+    for _, h in ipairs(cloud.history or {}) do
+      if not have[h.url] then log[#log + 1] = h have[h.url] = h
+      elseif (h.t or 0) > (have[h.url].t or 0) then have[h.url].t, have[h.url].title = h.t, h.title end
+    end
+    table.sort(log, function(a, b) return (a.t or 0) > (b.t or 0) end)
+    while #log > 200 do log[#log] = nil end
+    for i = 1, 6 do recent[i] = log[i] and { url = log[i].url, title = log[i].title } end
+    save(STORE, marks) save(LOG, log) save(RECENT, recent)
+    ready = true
+    note = "Cloud: synced"
+    push()
+  end
+  local function pull()
+    call("GET", API .. "/" .. conf.gist, nil, merge)
+  end
+  -- first run with a token: use the Surf gist of this account or make one
+  local function find()
+    call("GET", API .. "?per_page=100", nil, function(list)
+      for _, g in ipairs(list) do
+        if g.files and g.files[FILE] then
+          conf.gist = g.id save(CONF, conf) pull()
+          return
+        end
+      end
+      call("POST", API, { description = "Surf sync", public = false, files = files() }, function(g)
+        if not g.id then note = "Cloud: could not create a gist" return end
+        conf.gist, ready = g.id, true
+        save(CONF, conf)
+        note = "Cloud: connected"
+        if dirty then push() end
+      end)
+    end)
+  end
+  local function start()
+    if not (conf and http) then return end
+    if conf.gist then pull() else find() end
+  end
+
+  function S.changed()
+    dirty = true
+    if ready then push()
+    elseif not job or os.clock() - job.at >= 30 then start() end
+  end
+  function S.visit(address, name)
+    if not address:match("^https?://") then return end
+    for i = #log, 1, -1 do if log[i].url == address then table.remove(log, i) end end
+    table.insert(log, 1, { url = address, title = name or address, t = os.epoch("utc") })
+    log[201] = nil
+    save(LOG, log)
+    S.changed()
+  end
+  function S.page()
+    local out = { "<title>History</title><h1>History</h1>" }
+    for _, h in ipairs(log) do
+      out[#out + 1] = '<p><a href="' .. h.url:gsub('"', "%%22") .. '">'
+        .. h.title:gsub("&", "&amp;"):gsub("<", "&lt;") .. "</a></p>"
+    end
+    return table.concat(out)
+  end
+  -- "cloud <token>" or "cloud off" typed into the address bar
+  function S.command(text)
+    local value = text:match("^cloud%s+(%S+)$")
+    if not value then return false end
+    if typed[#typed] and typed[#typed]:match("^%s*cloud") then typed[#typed] = nil end
+    job, ready = nil, false
+    if value == "off" then
+      conf = nil
+      if fs.exists(CONF) then fs.delete(CONF) end
+      note = "Cloud: off"
+    elseif not http then note = "HTTP is disabled on this computer"
+    else
+      conf = { token = value }
+      save(CONF, conf)
+      note = "Cloud: connecting..."
+      start()
+    end
+    return true
+  end
+  function S.http(event, address, first, second)
+    if not job or address ~= job.url then return false end
+    local done = job.done
+    job = nil
+    local res = type(first) == "table" and first.readAll and first
+      or type(second) == "table" and second.readAll and second or nil
+    local code = res and res.getResponseCode and res.getResponseCode() or 0
+    local body = res and res.readAll() or ""
+    if res then res.close() end
+    if event ~= "http_success" then
+      note = code == 401 and "Cloud: wrong token" or "Cloud: error " .. (code > 0 and code or "no answer")
+      return true
+    end
+    local data = textutils.unserializeJSON(body)
+    if type(data) == "table" then done(data) else note = "Cloud: bad answer" end
+    return true
+  end
+  start()
+  return S
+end)()
+
 local function remember(address, name)
-  if address == HOME then return end
+  if address == HOME or address:match("^surf:") then return end
+  F.sync.visit(address, name)
   for i = #recent, 1, -1 do if recent[i].url == address then table.remove(recent, i) end end
   table.insert(recent, 1, { url = address, title = name or address })
   recent[7] = nil
@@ -4386,6 +4537,7 @@ local function navigate(target, action)
     scroll = math.max(0, math.min(at, #lines - VIEW))
   end
   if target == HOME then commit(HOME, homePage())
+  elseif target == "surf:history" then commit(target, F.sync.page())
   elseif not http then note = "HTTP is disabled on this computer"
   else request(target, commit) end
 end
@@ -4442,6 +4594,7 @@ local function onHttp(_, event, address, res, errRes)
     else pictureArrived(address, false, errRes) end
     return true
   end
+  if F.sync.http(event, address, res, errRes) then return true end
   if not pending or address ~= pending.url then return false end
   local job = pending
   pending, note = nil, nil
@@ -4490,6 +4643,8 @@ end
 local function go(s)
   s = s:match("^%s*(.-)%s*$")
   if s == "" then return end
+  if F.sync.command(s) then return end
+  if s == "history" then navigate("surf:history") return end
   if not s:match("^https?://") then
     if s:match("^[%w.-]+%.%a%a+$") or s:match("^[%w.-]+%.%a%a+/%S*$") then
       s = "https://" .. s
@@ -4512,6 +4667,7 @@ local function bookmark()
   if not f then note = "Disk is full" return end
   f.write(textutils.serialize(marks))
   f.close()
+  F.sync.changed()
   note = removed and "Bookmark removed" or "Bookmark added"
 end
 
