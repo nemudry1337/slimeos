@@ -2254,7 +2254,7 @@ local q={}for g=0,32 do q[g]=2^g end;local r={3,4,5,6,7,8,9,10,11,13,15,17,19,23
 inflate=J
 end
 
-local images, wanted, loading = {}, {}, nil  -- cache by address, queue, current download
+local images, wanted = {}, {}  -- cache by address, queue
 
 local function u32(s, i)
   local a, b, c, d = s:byte(i, i + 3)
@@ -2285,7 +2285,8 @@ local function nearest(r, g, b)
       end
     end
   end
-  local best, col = math.huge, 1
+  local best = math.huge
+  local col = 1
   for _, p in ipairs(PAL) do
     local d = 3 * (r - p[2]) ^ 2 + 6 * (g - p[3]) ^ 2 + (b - p[4]) ^ 2
     if d < best then best, col = d, p[1] end
@@ -2317,22 +2318,27 @@ local function png(data)
   pause()
   local stride = math.ceil(w * channels * depth / 8)
   local bpp = math.max(1, math.floor(channels * depth / 8))
-  local prev, out, cache, at = {}, {}, {}, 1
+  local prev, out, at = {}, {}, 1
+  local floor, abs = math.floor, math.abs
   for y = 1, h do
     local filter, row = raw:byte(at), { raw:byte(at + 1, at + stride) }
     at = at + stride + 1
-    for i = 1, stride do
-      local left, up, corner = i > bpp and row[i - bpp] or 0, prev[i] or 0, i > bpp and prev[i - bpp] or 0
-      local add = 0
-      if filter == 1 then add = left
-      elseif filter == 2 then add = up
-      elseif filter == 3 then add = math.floor((left + up) / 2)
-      elseif filter == 4 then
-        local p = left + up - corner
-        local pa, pb, pc = math.abs(p - left), math.abs(p - up), math.abs(p - corner)
-        add = (pa <= pb and pa <= pc) and left or pb <= pc and up or corner
+    if filter == 1 then  -- left
+      for i = bpp + 1, stride do row[i] = (row[i] + row[i - bpp]) % 256 end
+    elseif filter == 2 then  -- up
+      for i = 1, stride do row[i] = (row[i] + (prev[i] or 0)) % 256 end
+    elseif filter == 3 then  -- average
+      for i = 1, stride do
+        local left = i > bpp and row[i - bpp] or 0
+        row[i] = (row[i] + floor((left + (prev[i] or 0)) / 2)) % 256
       end
-      row[i] = (row[i] + add) % 256
+    elseif filter == 4 then  -- Paeth
+      for i = 1, bpp do row[i] = (row[i] + (prev[i] or 0)) % 256 end
+      for i = bpp + 1, stride do
+        local left, up, corner = row[i - bpp], prev[i] or 0, prev[i - bpp] or 0
+        local pa, pb, pc = abs(up - corner), abs(left - corner), abs(left + up - corner - corner)
+        row[i] = (row[i] + ((pa <= pb and pa <= pc) and left or pb <= pc and up or corner)) % 256
+      end
     end
     prev = row
     local line = row
@@ -2372,11 +2378,27 @@ end
 
 -- shrink a true-colour picture by averaging, then dither it to the 16 screen colours
 local function dithered(img, pw, ph)
-  if img.grid and img.gridW == pw and img.gridT == themed then return img.grid end
   nearest(0, 0, 0)
+  if img.grid and img.gridW == pw and img.gridT == themed and img.gridP == PAL then return img.grid end
+  -- drawings, logos and screenshots are mostly a few exact colours: dithering only adds noise there
+  if img.flat == nil then
+    local seen, list, total, top = {}, {}, 0, 0
+    for i = 1, img.w * img.h, math.max(1, math.floor(img.w * img.h / 20000)) do
+      local v = img.pixels[i] or 16777215
+      seen[v] = (seen[v] or 0) + 1
+      total = total + 1
+    end
+    for _, n in pairs(seen) do list[#list + 1] = n end
+    table.sort(list, function(a, b) return a > b end)
+    for i = 1, math.min(16, #list) do top = top + list[i] end
+    img.flat = top >= total * 0.75
+  end
+  local strength = img.flat and 0 or 0.75
   local rgbOf = {}
   for _, p in ipairs(PAL) do rgbOf[p[1]] = p end
-  local grid, err, nextErr = {}, {}, {}
+  local grid = {}
+  local er, eg, eb, nr, ng, nb = {}, {}, {}, {}, {}, {}
+  for x = 0, pw - 1 do er[x], eg[x], eb[x], nr[x], ng[x], nb[x] = 0, 0, 0, 0, 0, 0 end
   local function clamp(v) return v < 0 and 0 or v > 255 and 255 or v end
   for y = 0, ph - 1 do
     local y0 = math.floor(y * img.h / ph)
@@ -2391,25 +2413,25 @@ local function dithered(img, pw, ph)
           r, g, b, n = r + math.floor(v / 65536), g + math.floor(v / 256) % 256, b + v % 256, n + 1
         end
       end
-      local e = err[x] or { 0, 0, 0 }
-      r, g, b = clamp(r / n + e[1]), clamp(g / n + e[2]), clamp(b / n + e[3])
+      r, g, b = clamp(r / n + er[x]), clamp(g / n + eg[x]), clamp(b / n + eb[x])
       local col = nearest(r, g, b)
       grid[y * pw + x] = col
       local p = rgbOf[col]
-      local dr, dg, db = (r - p[2]) * 0.75, (g - p[3]) * 0.75, (b - p[4]) * 0.75
-      local function spread(t, at, part)
-        if at < 0 or at >= pw then return end
-        local c = t[at] or { 0, 0, 0 }
-        c[1], c[2], c[3] = c[1] + dr * part, c[2] + dg * part, c[3] + db * part
-        t[at] = c
+      local dr, dg, db = (r - p[2]) * strength, (g - p[3]) * strength, (b - p[4]) * strength
+      if x + 1 < pw then
+        er[x + 1], eg[x + 1], eb[x + 1] = er[x + 1] + dr * (7 / 16), eg[x + 1] + dg * (7 / 16), eb[x + 1] + db * (7 / 16)
+        nr[x + 1], ng[x + 1], nb[x + 1] = nr[x + 1] + dr * (1 / 16), ng[x + 1] + dg * (1 / 16), nb[x + 1] + db * (1 / 16)
       end
-      spread(err, x + 1, 7 / 16) spread(nextErr, x - 1, 3 / 16)
-      spread(nextErr, x, 5 / 16) spread(nextErr, x + 1, 1 / 16)
+      if x > 0 then
+        nr[x - 1], ng[x - 1], nb[x - 1] = nr[x - 1] + dr * (3 / 16), ng[x - 1] + dg * (3 / 16), nb[x - 1] + db * (3 / 16)
+      end
+      nr[x], ng[x], nb[x] = nr[x] + dr * (5 / 16), ng[x] + dg * (5 / 16), nb[x] + db * (5 / 16)
     end
-    err, nextErr = nextErr, {}
+    er, eg, eb, nr, ng, nb = nr, ng, nb, er, eg, eb
+    for x = 0, pw - 1 do nr[x], ng[x], nb[x] = 0, 0, 0 end
     if y % 16 == 15 then pause() end
   end
-  img.grid, img.gridW, img.gridT = grid, pw, themed
+  img.grid, img.gridW, img.gridT, img.gridP = grid, pw, themed, PAL
   return grid
 end
 
@@ -2427,12 +2449,10 @@ local function cells(img, cols, link)
   local pw = math.min(img.w, cols * 2)
   local ph = math.max(1, math.floor(img.h * pw / img.w + 0.5))
   local grid = img.rgb and dithered(img, pw, ph)
+  local rgbOf = {}
+  for _, e in ipairs(PAL or {}) do rgbOf[e[1]] = e end
   local function apart(a, b)
-    local p, q
-    for _, e in ipairs(PAL or {}) do
-      if e[1] == a then p = e end
-      if e[1] == b then q = e end
-    end
+    local p, q = rgbOf[a], rgbOf[b]
     if not (p and q) then return a == b and 0 or 1 end
     return (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2 + (p[4] - q[4]) ^ 2
   end
@@ -3053,6 +3073,7 @@ do
   local plain = picture
   picture = function(data, ext)
     if ext ~= "nft" and ext ~= "nfp" then
+      if data:sub(1, 8) == "\137PNG\r\n\26\n" then return plain(data, "png") end
       if data:sub(1, 2) == "\255\216" then return F.jpeg(data) end
       if data:sub(1, 4) == "GIF8" then
         local first
@@ -3401,6 +3422,7 @@ local function render(html, base)
     if target and linked < 3 then
       linked = linked + 1
       sheets[target] = true
+      F.touch(target)
       local got = images[target]
       if got then CSS.sheet(got.css, rules)
       elseif got == nil then wanted[#wanted + 1] = target end
@@ -3911,6 +3933,7 @@ local function render(html, base)
     end
     local ext = extension(target)
     local load = (ext == "nfp" or ext == "nft") and target or converted(target)
+    F.touch(load)
     local img = images[load]
     local view = { src = target, img = img or nil }
     -- a picture inside a link still leads to the link, so it gets its own "open" mark
@@ -4077,6 +4100,7 @@ end
 -- rebuild the page, also after the window is resized
 local function layout()
   state.msel = nil
+  F.dirty, F.used = false, {}
   if page.image then
     theme, themed, PAL = nil, false, nil
     lines, links, title, wanted = cells(page.image, CW), {}, "Picture", {}
@@ -4098,6 +4122,7 @@ local function layout()
       end
     end
   end
+  F.trim()
 end
 
 local function show(html, base, image)
@@ -4121,23 +4146,56 @@ local function feed()
   if audio.speaker.playAudio(audio.buffer) then audio.buffer = nil end
 end
 
+-- up to four downloads at once; F.flying: requested address -> job
+F.flying, F.used, F.stamp, F.tick = {}, {}, {}, 0
+
+-- a picture the open page needs is never dropped; of the others the newest 30 are kept
+function F.trim()
+  local old = {}
+  for address in pairs(images) do
+    if not F.used[address] then old[#old + 1] = address end
+  end
+  table.sort(old, function(a, b) return (F.stamp[a] or 0) > (F.stamp[b] or 0) end)
+  for i = 31, #old do images[old[i]], F.stamp[old[i]] = nil, nil end
+end
+
+function F.touch(address)
+  F.tick = F.tick + 1
+  F.used[address], F.stamp[address] = true, F.tick
+end
+
 local function fetch()
-  if loading then return end
+  local busy, asked = 0, {}
+  for url, job in pairs(F.flying) do
+    -- an answer that never came (the window was closed) must not hold a place for ever
+    if os.clock() - job.at > 60 then F.flying[url] = nil
+    else busy, asked[job.key] = busy + 1, true end
+  end
   for _, address in ipairs(wanted) do
-    if images[address] == nil then
-      loading = address
+    if busy >= 4 then return end
+    if images[address] == nil and not asked[address] and not F.flying[address] then
+      busy, asked[address] = busy + 1, true
+      F.flying[address] = { key = address, at = os.clock() }
       http.request({ url = address, binary = true,
         headers = { ["User-Agent"] = "Surf/1.0", ["Accept"] = "image/png,*/*" } })
-      return
     end
   end
 end
 
+-- the page is rebuilt at most twice a second while pictures keep coming
+function F.flush()
+  if not F.dirty then return false end
+  F.dirty = false
+  if page and not page.image then layout() end
+  fetch()
+  return true
+end
+
 -- a failed picture is remembered as false, so it is not asked for again
-local function pictureArrived(ok, res)
-  local address = F.key or loading
-  local direct = F.key ~= nil
-  loading, F.key = nil, nil
+local function pictureArrived(url, ok, res)
+  local job = F.flying[url]
+  F.flying[url] = nil
+  local address, direct = job.key, job.direct
   local img = false
   if res then
     local body = ok and res.readAll()
@@ -4152,13 +4210,23 @@ local function pictureArrived(ok, res)
     end
   end
   if not img and not direct and address:sub(1, #PROXY) == PROXY then
-    F.key, loading = address, F.original(address)
-    http.request({ url = loading, binary = true, headers = { ["User-Agent"] = "Mozilla/5.0 (compatible; Surf/1.0)" } })
-    return
+    local original = F.original(address)
+    if not F.flying[original] then
+      F.flying[original] = { key = address, direct = true, at = os.clock() }
+      http.request({ url = original, binary = true, headers = { ["User-Agent"] = "Mozilla/5.0 (compatible; Surf/1.0)" } })
+      return
+    end
   end
   images[address] = img
-  if img and page and not page.image then layout() end
+  F.tick = F.tick + 1
+  F.stamp[address] = F.tick
+  if img and page and not page.image then F.dirty = true end
   fetch()
+  if not next(F.flying) then
+    F.flush()  -- that was the last one: show it at once
+  elseif F.dirty and (not state.timer or os.clock() - (state.armed or 0) > 1) then
+    state.timer, state.armed = os.startTimer(0.5), os.clock()
+  end
 end
 
 local function request(target, action, hops)
@@ -4266,9 +4334,9 @@ local function onHttp(_, event, address, res, errRes)
     _G.SURF_HELD[address] = nil
     if event == "http_success" then res = held else errRes = held end
   end
-  if loading and address == loading and not (pending and address == pending.url) then
-    if event == "http_success" then pictureArrived(true, res)
-    else pictureArrived(false, errRes) end
+  if F.flying[address] and not (pending and address == pending.url) then
+    if event == "http_success" then pictureArrived(address, true, res)
+    else pictureArrived(address, false, errRes) end
     return true
   end
   if not pending or address ~= pending.url then return false end
@@ -4302,7 +4370,7 @@ end
 local function safeHttp(...)
   local ok, used = pcall(onHttp, ...)
   if ok then return used end
-  pending, loading, F.key = nil, nil, nil
+  pending = nil
   note = "Page error: " .. tostring(used)
   return true
 end
@@ -4381,12 +4449,109 @@ local function suggestion()
 end
 
 -- one picture over the whole screen; any click or key returns to the page
+-- the best colours for one picture (median cut, then refined). Black and white stay
+-- as they are for the background and the status line, the other 14 follow the picture
+function F.palette(img)
+  local bins, list = {}, {}
+  for i = 1, img.w * img.h, math.max(1, math.floor(img.w * img.h / 40000)) do
+    local v = img.pixels[i] or 16777215
+    local r, g, b = math.floor(v / 65536), math.floor(v / 256) % 256, v % 256
+    local key = math.floor(r / 8) * 1024 + math.floor(g / 8) * 32 + math.floor(b / 8)
+    local e = bins[key]
+    if not e then
+      e = { 0, 0, 0, n = 0 }
+      bins[key], list[#list + 1] = e, e
+    end
+    e[1], e[2], e[3], e.n = e[1] + r, e[2] + g, e[3] + b, e.n + 1
+  end
+  for _, e in ipairs(list) do e[1], e[2], e[3] = e[1] / e.n, e[2] / e.n, e[3] / e.n end
+  pause()
+  local weight = { 3, 6, 1 }
+  local function measure(box)
+    box.score, box.part = 0, 1
+    for part = 1, 3 do
+      local low, high, sum, square, n = 255, 0, 0, 0, 0
+      for _, e in ipairs(box) do
+        local v = e[part]
+        low, high = math.min(low, v), math.max(high, v)
+        sum, square, n = sum + v * e.n, square + v * v * e.n, n + e.n
+      end
+      local spread = (square - sum * sum / n) * weight[part]
+      if high > low and spread > box.score then box.score, box.part = spread, part end
+    end
+    return box
+  end
+  local boxes = { measure(list) }
+  while #boxes < 14 do
+    local pick
+    for i, box in ipairs(boxes) do
+      if box.score > 0 and (not pick or box.score > boxes[pick].score) then pick = i end
+    end
+    if not pick then break end
+    local box, part, total, seen = boxes[pick], boxes[pick].part, 0, 0
+    table.sort(box, function(a, b) return a[part] < b[part] end)
+    for _, e in ipairs(box) do total = total + e.n end
+    local low, high = {}, {}
+    for i, e in ipairs(box) do
+      local to = (i == 1 or (i < #box and seen < total / 2)) and low or high
+      to[#to + 1] = e
+      seen = seen + e.n
+    end
+    boxes[pick] = measure(low)
+    boxes[#boxes + 1] = measure(high)
+  end
+  local found = {}
+  for i, box in ipairs(boxes) do
+    local r, g, b, n = 0, 0, 0, 0
+    for _, e in ipairs(box) do r, g, b, n = r + e[1] * e.n, g + e[2] * e.n, b + e[3] * e.n, n + e.n end
+    found[i] = { r / n, g / n, b / n }
+  end
+  for _ = 1, 3 do
+    pause()
+    local sums = {}
+    for _, e in ipairs(list) do
+      local r, g, b = e[1], e[2], e[3]
+      local best, at = 3 * r * r + 6 * g * g + b * b, 0  -- black
+      local white = 3 * (r - 255) ^ 2 + 6 * (g - 255) ^ 2 + (b - 255) ^ 2
+      if white < best then best, at = white, -1 end
+      for i, c in ipairs(found) do
+        local off = 3 * (r - c[1]) ^ 2 + 6 * (g - c[2]) ^ 2 + (b - c[3]) ^ 2
+        if off < best then best, at = off, i end
+      end
+      if at > 0 then
+        local s = sums[at] or { 0, 0, 0, 0 }
+        s[1], s[2], s[3], s[4] = s[1] + r * e.n, s[2] + g * e.n, s[3] + b * e.n, s[4] + e.n
+        sums[at] = s
+      end
+    end
+    for i, s in pairs(sums) do found[i] = { s[1] / s[4], s[2] / s[4], s[3] / s[4] } end
+  end
+  local pal, used = { { colors.black, 0, 0, 0 }, { colors.white, 255, 255, 255 } }, 0
+  for n = 0, 15 do
+    local slot = 2 ^ n
+    if slot ~= colors.black and slot ~= colors.white and used < #found then
+      used = used + 1
+      pal[#pal + 1] = { slot, found[used][1], found[used][2], found[used][3] }
+    end
+  end
+  return pal
+end
+
 -- one frame of a picture as ready-to-blit rows that fill the screen
 function F.frame(img, tw, th)
   local cols = tw
   if img.pixels then cols = math.max(1, math.min(tw, math.floor(th * 3 * img.w / img.h / 2))) end
   local out = {}
-  for y, row in ipairs(cells(img, cols)) do
+  local usual = PAL
+  -- only true-colour pictures: NFP and NFT name the standard colours themselves
+  if img.rgb and term.setPaletteColor then
+    out.pal = F.palette(img)
+    PAL = out.pal
+  end
+  local done, rows = pcall(cells, img, cols)
+  PAL = usual
+  if not done then error(rows, 0) end
+  for y, row in ipairs(rows) do
     if y > th then break end
     local text, fg, bg = {}, {}, {}
     for x, seg in ipairs(row) do
@@ -4409,10 +4574,22 @@ local function viewPicture(view)
   local plain = ext == "nfp" or ext == "nft"
   local moving = not (plain or ext == "jpg" or ext == "jpeg" or ext == "png" or ext == "svg")
   local later = {}
+  local before = {}  -- the screen's palette, put back on the way out
+  if term.setPaletteColor then
+    for n = 0, 15 do before[2 ^ n] = { term.getPaletteColor(2 ^ n) } end
+  end
+  local shown
+  local function paint(pal)
+    if pal == shown then return end
+    shown = pal
+    for slot, c in pairs(before) do term.setPaletteColor(slot, c[1], c[2], c[3]) end
+    for _, p in ipairs(pal or {}) do term.setPaletteColor(p[1], p[2] / 255, p[3] / 255, p[4] / 255) end
+  end
 
   local function draw()
     term.setBackgroundColor(colors.black)
     local rows = frames[at] or {}
+    paint(rows.pal)
     local top = math.max(0, math.floor((room - #rows) / 2))
     for y = 1, room do
       term.setCursorPos(1, y)
@@ -4503,6 +4680,7 @@ local function viewPicture(view)
     draw()
   end
 
+  local fine, problem = pcall(function()
   if view.img then frames[1] = F.frame(view.img, tw, room) end
   draw()
   if http then ask(0) else note_ = "HTTP is disabled" draw() end
@@ -4527,6 +4705,9 @@ local function viewPicture(view)
       later[#later + 1] = e
     end
   end
+  end)
+  paint(nil)
+  if not fine then error(problem, 0) end
   for _, ev in ipairs(later) do
     local handle = ev[1] == "http_success" and ev[3] or ev[1] == "http_failure" and ev[4]
     if type(handle) == "table" and handle.readAll then
@@ -5099,7 +5280,7 @@ return function()
       state.msel = { state.mark, { row = row, col = math.max(1, math.min(x, CW)) } }
     end,
     onScroll = function(_, dir) if url ~= HOME then move(dir * 3) end end,
-    onTimer = function() state.timer = nil return url == HOME end,
+    onTimer = function() state.timer = nil return F.flush() or url == HOME end,
     onAudioEmpty = function() feed() return true end,
     onClose = function() applyTheme(false) stopSound() end })
   surfWin = win
