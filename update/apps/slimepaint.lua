@@ -994,7 +994,10 @@ a5(img, k.drag.tool, k.drag.x1, k.drag.y1, k.drag.x2, k.drag.y2, k.drag.color)
 end
 if k.textEntry then
 img = copyImage(img)
-ar(img, k.textEntry.x, k.textEntry.y, k.textEntry.text .. "_", k.fgColor)
+ar(img, k.textEntry.x, k.textEntry.y, k.textEntry.text, k.fgColor)
+if _G.SLIMEOS_CARET ~= false then
+for i = 0, 4 do N(img, k.textEntry.x + #k.textEntry.text * 4, k.textEntry.y + i, k.fgColor) end
+end
 end
 local sel = k.selection
 if k.drag and k.drag.tool == "select" then sel = k.drag end
@@ -1095,7 +1098,7 @@ bq:fill(bx, 5, w, 1, " ", colors.white, colors.blue)
 bB(bq, bx + 1, 5, k.prompt.action == "open" and "Open picture" or "Save picture", colors.white, colors.blue)
 bB(bq, bx + 1, 6, "Type a file name:", colors.black, colors.white)
 bq:fill(bx + 1, 7, w - 2, 1, " ", colors.black, colors.lightGray)
-bB(bq, bx + 1, 7, (k.prompt.text .. "_"):sub(-(w - 2)), colors.black, colors.lightGray)
+bB(bq, bx + 1, 7, (k.prompt.text .. (_G.SLIMEOS_CARET ~= false and "|" or " ")):sub(-(w - 2)), colors.black, colors.lightGray)
 bB(bq, bx + 1, 9, "   OK   ", colors.white, colors.green)
 bB(bq, bx + 11, 9, " Cancel ", colors.white, colors.red)
 end
